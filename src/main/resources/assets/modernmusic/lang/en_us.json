@@ -241,6 +241,8 @@
   "modernmusic.hud.save_failed": "Could not save settings. Check config folder permissions and retry.",
   "modernmusic.status.loading": "Loading",
   "modernmusic.status.error": "Playback failed",
+  "modernmusic.status.retrying": "Waiting to retry",
+  "modernmusic.status.retry_in": "Retrying playback in %s s",
   "modernmusic.auth.restoring": "Restoring remembered login…",
   "modernmusic.auth.restored": "Login restored. If NetEase expires the session, sign in again.",
   "modernmusic.auth.forgotten": "Login data deleted. Automatic sign-in is disabled.",

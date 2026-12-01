@@ -71,6 +71,7 @@ public final class JavaSoundOutput implements AudioOutput {
         int cursor = 0;
         int startOffset = 0;
         long startFrame = 0;
+        long position = 0;
         byte[] chunk = new byte[4096];
         try {
             while (true) {
@@ -85,12 +86,14 @@ public final class JavaSoundOutput implements AudioOutput {
                 }
                 try {
                     if (activeRevision != targetRevision) {
+                        activeRevision = targetRevision;
+                        position = targetPosition;
                         if (line != null) {
                             line.stop(); line.flush();
                             // A room alignment/seek changes the cursor, not the device or PCM format.
                             if (desired != audio) { line.close(); line = null; }
                         }
-                        audio = desired; activeRevision = targetRevision;
+                        audio = desired;
                         if (audio != null) {
                             if (line == null) {
                                 AudioFormat format = new AudioFormat(audio.sampleRate(), 16, audio.channels(), true, false);
@@ -103,7 +106,7 @@ public final class JavaSoundOutput implements AudioOutput {
                     }
                     if (audio == null || line == null) { awaitCommand(activeRevision, isPaused, 0); continue; }
                     long playedFrames = Math.max(0, line.getLongFramePosition() - startFrame);
-                    long position = Math.min(audio.durationMs(),
+                    position = Math.min(audio.durationMs(),
                             (startOffset / audio.frameSize() + playedFrames) * 1000 / audio.sampleRate());
                     if (isPaused) {
                         line.stop(); publish(activeRevision, new Snapshot(State.PAUSED, position, audio.durationMs()));
@@ -132,8 +135,12 @@ public final class JavaSoundOutput implements AudioOutput {
                 } catch (LineUnavailableException | IllegalArgumentException | IllegalStateException exception) {
                     if (line != null) { line.close(); line = null; }
                     audio = null;
-                    synchronized (lock) { if (revision == activeRevision) requestedAudio = null; }
-                    publish(activeRevision, new Snapshot(State.ERROR, 0, 0));
+                    synchronized (lock) {
+                        if (!closed && revision == activeRevision && desired != null) {
+                            requestedAudio = null;
+                            snapshot = new Snapshot(State.ERROR, position, desired.durationMs());
+                        }
+                    }
                 }
             }
         } catch (InterruptedException exception) {

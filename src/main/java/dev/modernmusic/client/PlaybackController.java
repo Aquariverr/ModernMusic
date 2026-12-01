@@ -9,16 +9,19 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.function.LongSupplier;
 import org.slf4j.LoggerFactory;
 
 /** Public methods and callbacks belong to the client thread; generation rejects stale completions. */
 public final class PlaybackController implements AutoCloseable {
-    public enum State { IDLE, LOADING, PLAYING, PAUSED, STOPPED, ERROR }
+    public enum State { IDLE, LOADING, RETRYING, PLAYING, PAUSED, STOPPED, ERROR }
     private static final int MAX_MP3_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_PLAYBACK_RETRIES = 3;
     private final MusicProvider provider;
     private final HttpTransport transport;
     private final AudioOutput output;
     private final Executor mainThread;
+    private final LongSupplier monotonicMillis;
     private final SongSearchController search;
     private CompletableFuture<SelectionResult> pendingSelection;
     private CompletableFuture<?> pendingSelectionAck;
@@ -37,6 +40,10 @@ public final class PlaybackController implements AutoCloseable {
     private Lyrics lyrics = Lyrics.EMPTY;
     private String lyricMessage = "modernmusic.lyrics.empty";
     private long generation;
+    private Runnable pendingRetry;
+    private long retryAtMs;
+    private int retries;
+    private boolean localPaused;
     private boolean closed;
     private State state = State.IDLE;
     private String message = "modernmusic.status.idle";
@@ -52,7 +59,6 @@ public final class PlaybackController implements AutoCloseable {
     private boolean synchronizedPaused = true;
     private CompletableFuture<?> pendingMetadata;
     private long metadataGeneration;
-    private final java.util.function.LongSupplier metadataClock;
     private long nextMetadataAttempt = Long.MIN_VALUE;
     private SongId metadataLoadingSong;
     private final Map<SongId, Long> metadataRetry = new HashMap<>();
@@ -107,7 +113,7 @@ public final class PlaybackController implements AutoCloseable {
         shared = snapshot; sharedPlaybackRevision = listening ? snapshot.playbackRevision() : -1;
         if (queueChanged) pruneTracks();
         if (!listening) {
-            if (pending != null || bufferedAudio != null || state == State.LOADING || state == State.PLAYING || state == State.PAUSED)
+            if (pending != null || bufferedAudio != null || state == State.LOADING || state == State.RETRYING || state == State.PLAYING || state == State.PAUSED)
                 stopLocal();
             state = queue.entries().isEmpty() ? State.IDLE : State.STOPPED;
             track = queue.current().map(tracks::get).orElse(null);
@@ -125,22 +131,23 @@ public final class PlaybackController implements AutoCloseable {
                 if (!newRoom && bufferedAudio != null && track != null && queue.current().filter(track.id()::equals).isPresent()) {
                     // Replaying the same room song needs a new timeline, not another CDN download/decode.
                     // Account/source changes and leaving the room clear bufferedAudio through suspend().
-                    output.load(bufferedAudio, 0, true); synchronizedPaused = true;
-                    state = State.LOADING; message = "modernmusic.status.audio_starting";
+                    resetRetries();
+                    startAudio(bufferedAudio, 0);
                 } else play(snapshot.index());
                 needsAlignment = true;
             }
-            if (controlChanged) { needsAlignment = true; if (bufferedAudio != null) output.pause(true); }
+            if (controlChanged) { needsAlignment = true; if (bufferedAudio != null && state != State.RETRYING) output.pause(true); }
         } finally { applyingShared = false; }
         if (queueChanged) loadQueueMetadata();
     }
     private void loadQueueMetadata() {
         if (pendingMetadata != null || closed) return;
         if (localMetadataNeeded.isEmpty() && !shared()) return;
-        long now = metadataClock.getAsLong();
-        SongId loadingSong = state == State.LOADING && queue.index() >= 0 ? queue.entries().get(queue.index()) : null;
-        // Retry waits are idle work. Queue edits/imports invalidate the deadline; leaving LOADING
-        // also makes the song excluded from a metadata batch eligible again.
+        long now = monotonicMillis.getAsLong();
+        boolean loading = state == State.LOADING || state == State.RETRYING;
+        SongId loadingSong = loading && queue.index() >= 0 ? queue.entries().get(queue.index()) : null;
+        // Queue edits/imports invalidate the deadline; a song becomes eligible for background
+        // metadata again once its foreground load (including retries) ends.
         if (now < nextMetadataAttempt && java.util.Objects.equals(loadingSong, metadataLoadingSong)) return;
         metadataLoadingSong = loadingSong;
         nextMetadataAttempt = Long.MAX_VALUE;
@@ -183,11 +190,15 @@ public final class PlaybackController implements AutoCloseable {
         loadQueueMetadata();
     }
     /** Room controls describe the server timeline even while this client buffers or is muted. */
-    public boolean playbackPlaying() { return shared() ? shared.state() == dev.modernmusic.room.RoomSnapshot.State.PLAYING : state == State.PLAYING; }
-    public boolean canTogglePlayback() { return !queue.entries().isEmpty() && (shared() || state != State.LOADING); }
+    public boolean playbackPlaying() {
+        if (shared()) return shared.state() == dev.modernmusic.room.RoomSnapshot.State.PLAYING;
+        return recovering() ? !localPaused : state == State.PLAYING;
+    }
+    private boolean recovering() { return state == State.RETRYING || state == State.LOADING && retries > 0; }
+    public boolean canTogglePlayback() { return !queue.entries().isEmpty() && (shared() || state != State.LOADING || recovering()); }
     public void synchronizeRoom(long serverNow, long clientNow) {
         if (shared == null || shared.state() == dev.modernmusic.room.RoomSnapshot.State.STOPPED || bufferedAudio == null
-                || state == State.ERROR) return;
+                || state == State.ERROR || state == State.RETRYING) return;
         boolean pause = shared.state() == dev.modernmusic.room.RoomSnapshot.State.PAUSED || serverNow < shared.anchorMs();
         if (synchronizedPaused && !pause) needsAlignment = true;
         synchronizedPaused = pause;
@@ -208,9 +219,9 @@ public final class PlaybackController implements AutoCloseable {
         this(provider, transport, output, mainThread, queueStore, () -> System.nanoTime() / 1_000_000);
     }
     PlaybackController(MusicProvider provider, HttpTransport transport, AudioOutput output, Executor mainThread, QueueStore queueStore,
-            java.util.function.LongSupplier metadataClock) {
+            LongSupplier monotonicMillis) {
         this.provider = provider; this.transport = transport; this.output = output; this.mainThread = mainThread;
-        this.metadataClock = java.util.Objects.requireNonNull(metadataClock);
+        this.monotonicMillis = java.util.Objects.requireNonNull(monotonicMillis);
         this.search = new SongSearchController(provider, mainThread);
         this.queueStore = queueStore;
         if (queueStore != null) {
@@ -345,7 +356,7 @@ public final class PlaybackController implements AutoCloseable {
         if (route(dev.modernmusic.room.RoomCommand.Action.REMOVE, index)) return true;
         if (closed || !queuesReady || index < 0 || index >= queue.entries().size()) return false;
         boolean currentTrack = index == queue.index();
-        boolean resume = state == State.PLAYING || state == State.LOADING;
+        boolean resume = state == State.PLAYING || (state == State.LOADING || state == State.RETRYING) && !localPaused;
         if (currentTrack) stop();
         queue.remove(index);
         if (currentTrack) {
@@ -486,24 +497,27 @@ public final class PlaybackController implements AutoCloseable {
         if (closed || !queuesReady && !applyingShared) return;
         var selected = queue.select(index);
         if (selected.isEmpty() || closed) return;
+        localPaused = false;
         if (!shared() && bufferedAudio != null && track != null && track.id().equals(selected.get())) {
             // A manual replay keeps the current source's PCM and in-flight/completed lyrics.
-            // Source changes, cleanup, failures and queue switches invalidate PCM via cancelPending().
-            output.load(bufferedAudio, 0, false);
-            state = State.LOADING; message = "modernmusic.status.audio_starting";
+            // Source changes, cleanup, terminal failures and queue switches invalidate PCM via cancelPending().
+            resetRetries();
+            startAudio(bufferedAudio, 0);
             saveQueues(); return;
         }
         cancelPending(); output.stop(); track = tracks.get(selected.get());
         saveQueues();
         lyrics = Lyrics.EMPTY; lyricMessage = "modernmusic.lyrics.loading";
+        loadDetails(selected.get(), generation);
+    }
+
+    private void loadDetails(SongId id, long token) {
         state = State.LOADING; message = "modernmusic.status.details";
-        long token = generation;
-        pending = provider.getTrack(selected.get());
-        @SuppressWarnings("unchecked") CompletableFuture<Track> details = (CompletableFuture<Track>) pending;
+        var details = provider.getTrack(id); pending = details;
         details.whenComplete((value, error) -> mainThread.execute(() -> {
             if (!current(token)) return;
-            if (error != null) { fail(error); return; }
-            track = value; tracks.put(value.id(), value); message = "modernmusic.status.resolving";
+            if (error != null) { fail(error, () -> loadDetails(id, token)); return; }
+            track = value; tracks.put(value.id(), value);
             saveQueues();
             resolveAndLoad(value.id(), token, true);
             if (!current(token)) return;
@@ -519,56 +533,73 @@ public final class PlaybackController implements AutoCloseable {
     private void resolveAndLoad(SongId id, long token, boolean canRefresh) {
         if (id.platform() == MusicPlatform.LOCAL) {
             var local = localAudio();
-            if (local == null || shared() && id.isClientLocal()) { fail(new MusicException(MusicError.RESOURCE_UNAVAILABLE)); return; }
+            if (local == null || shared() && id.isClientLocal()) { fail(new MusicException(MusicError.RESOURCE_UNAVAILABLE), null); return; }
             message = "modernmusic.status.buffering";
             var request = local.loadAudio(id); pending = request;
             request.whenComplete((audio, error) -> mainThread.execute(() -> {
                 if (!current(token)) return;
                 pending = null;
-                if (error != null) { fail(error); return; }
-                bufferedAudio = audio; output.load(audio, 0, shared()); needsAlignment = shared(); synchronizedPaused = shared();
-                state = State.LOADING; message = "modernmusic.status.audio_starting";
+                if (error != null) { fail(error, () -> resolveAndLoad(id, token, canRefresh)); return; }
+                startAudio(audio, 0);
             }));
             return;
         }
+        message = canRefresh ? "modernmusic.status.resolving" : "modernmusic.status.refreshing_resource";
         CompletableFuture<PlaybackResource> resource = canRefresh ? provider.resolvePlayback(id) : provider.refreshPlayback(id);
         pending = resource;
         resource.whenComplete((resolved, resolveError) -> mainThread.execute(() -> {
             if (!current(token)) return;
-            if (resolveError != null) { fail(resolveError); return; }
-            message = "modernmusic.status.buffering";
-            CompletableFuture<PcmAudio> decoded = AsyncTasks.submit(loader, () -> {
-                if (!resolved.expiresAt().isAfter(Instant.now())) throw new MusicException(MusicError.RESOURCE_UNAVAILABLE);
-                byte[] bytes = transport.get(ProviderUris.audio(resolved.id().platform(), resolved.uri().toString()), MAX_MP3_BYTES);
-                return new Mp3Decoder().decode(bytes);
-            });
-            pending = decoded;
-            decoded.whenComplete((audio, decodeError) -> mainThread.execute(() -> {
-                if (!current(token)) return;
-                pending = null;
-                if (decodeError != null) {
-                    if (canRefresh && unwrap(decodeError) instanceof MusicException failure
-                            && failure.error() == MusicError.RESOURCE_UNAVAILABLE) {
-                        message = "modernmusic.status.refreshing_resource";
-                        org.slf4j.LoggerFactory.getLogger(PlaybackController.class).info("Refreshing rejected or expired playback resource once");
-                        resolveAndLoad(id, token, false);
-                    } else fail(decodeError);
-                    return;
-                }
-                bufferedAudio = audio; output.load(audio, 0, shared()); needsAlignment = shared(); synchronizedPaused = shared(); state = State.LOADING; message = "modernmusic.status.audio_starting";
-            }));
+            if (resolveError != null) { fail(resolveError, () -> resolveAndLoad(id, token, canRefresh)); return; }
+            download(resolved, token, canRefresh);
         }));
+    }
+
+    private void download(PlaybackResource resource, long token, boolean canRefresh) {
+        message = "modernmusic.status.buffering";
+        var decoded = AsyncTasks.submit(loader, () -> {
+            if (!resource.expiresAt().isAfter(Instant.now())) throw new MusicException(MusicError.RESOURCE_UNAVAILABLE);
+            byte[] bytes = transport.get(ProviderUris.audio(resource.id().platform(), resource.uri().toString()), MAX_MP3_BYTES);
+            return new Mp3Decoder().decode(bytes);
+        });
+        pending = decoded;
+        decoded.whenComplete((audio, error) -> mainThread.execute(() -> {
+            if (!current(token)) return;
+            pending = null;
+            if (error == null) { startAudio(audio, 0); return; }
+            if (canRefresh && unwrap(error) instanceof MusicException failure && failure.error() == MusicError.RESOURCE_UNAVAILABLE) {
+                LoggerFactory.getLogger(PlaybackController.class).info("Refreshing rejected or expired playback resource once");
+                resolveAndLoad(resource.id(), token, false);
+            } else fail(error, () -> download(resource, token, canRefresh));
+        }));
+    }
+
+    private void startAudio(PcmAudio audio, long positionMs) {
+        bufferedAudio = audio;
+        output.load(audio, positionMs, shared() || localPaused);
+        needsAlignment = shared(); synchronizedPaused = shared();
+        state = State.LOADING; message = "modernmusic.status.audio_starting";
     }
 
     public void tick(float gameVolume) {
         if (closed) return;
         loadQueueMetadata();
         output.volume(volume * dev.modernmusic.compat.Java17.clamp(gameVolume, 0, 1));
+        if (state == State.RETRYING) {
+            if (monotonicMillis.getAsLong() >= retryAtMs) {
+                Runnable retry = pendingRetry;
+                pendingRetry = null;
+                state = State.LOADING;
+                retry.run();
+            }
+            return;
+        }
         if (state == State.IDLE || state == State.STOPPED || state == State.ERROR) return;
-        switch (output.snapshot().state()) {
+        var snapshot = output.snapshot();
+        switch (snapshot.state()) {
             case PLAYING -> { state = State.PLAYING; message = "modernmusic.status.playing"; }
             case PAUSED -> { state = State.PAUSED; message = "modernmusic.status.paused"; }
-            case ERROR -> fail(new MusicException(MusicError.AUDIO_DEVICE));
+            case ERROR -> fail(new MusicException(MusicError.AUDIO_DEVICE),
+                    bufferedAudio == null ? null : () -> startAudio(bufferedAudio, snapshot.positionMs()));
             case FINISHED -> { if (!shared()) advance(true); }
             default -> { }
         }
@@ -578,9 +609,12 @@ public final class PlaybackController implements AutoCloseable {
         if (closed) return;
         if (shared()) { route(shared.state() == dev.modernmusic.room.RoomSnapshot.State.STOPPED
                 ? dev.modernmusic.room.RoomCommand.Action.PLAY : dev.modernmusic.room.RoomCommand.Action.PAUSE, Math.max(0, queue.index())); return; }
-        if (state == State.PLAYING || state == State.PAUSED) {
-            boolean pause = state == State.PLAYING;
-            output.pause(pause); state = pause ? State.PAUSED : State.PLAYING;
+        if (recovering()) {
+            localPaused = !localPaused;
+            if (state == State.LOADING && bufferedAudio != null) output.pause(localPaused);
+        } else if (state == State.PLAYING || state == State.PAUSED) {
+            localPaused = state == State.PLAYING;
+            output.pause(localPaused); state = localPaused ? State.PAUSED : State.PLAYING;
         } else if (state != State.LOADING && !queue.entries().isEmpty()) play(Math.max(0, queue.index()));
     }
 
@@ -592,7 +626,9 @@ public final class PlaybackController implements AutoCloseable {
     private void advance(boolean automatic) {
         int next = queue.following(automatic);
         if (automatic && next >= 0 && next == queue.index() && bufferedAudio != null) {
-            output.load(bufferedAudio); state = State.LOADING; message = "modernmusic.status.audio_starting";
+            resetRetries();
+            localPaused = false;
+            startAudio(bufferedAudio, 0);
         } else if (next >= 0) play(next); else stop();
     }
 
@@ -643,6 +679,9 @@ public final class PlaybackController implements AutoCloseable {
     public void volume(float value) { volume = dev.modernmusic.compat.Java17.clamp(value, 0, 1); }
     public float volume() { return volume; }
     public State state() { return state; }
+    public long secondsUntilRetry() {
+        return state == State.RETRYING ? (Math.max(0, retryAtMs - monotonicMillis.getAsLong()) + 999) / 1_000 : 0;
+    }
     public boolean suppressesGameMusic() {
         AudioOutput.State audio = output.snapshot().state();
         return state == State.PLAYING || state == State.LOADING
@@ -664,23 +703,42 @@ public final class PlaybackController implements AutoCloseable {
 
     private void cancelPending() {
         generation++;
+        resetRetries();
         bufferedAudio = null;
         if (pending != null) { pending.cancel(true); pending = null; }
         if (pendingLyrics != null) { pendingLyrics.cancel(true); pendingLyrics = null; }
         loader.purge();
+    }
+    private void resetRetries() {
+        pendingRetry = null;
+        retries = 0;
     }
     private boolean current(long token) { return !closed && token == generation; }
     private static Throwable unwrap(Throwable error) {
         while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
         return error;
     }
-    private void fail(Throwable error) {
+    private void fail(Throwable error, Runnable retry) {
         error = unwrap(error);
         MusicError category = error instanceof MusicException failure ? failure.error() : MusicError.INTERNAL_ERROR;
         // Log only stage, category, class and code locations; exception messages may contain signed URLs.
         LoggerFactory.getLogger(PlaybackController.class).warn(
                 "Playback failed at {}: {} ({}), locations={}", message, category,
                 error.getClass().getName(), java.util.Arrays.stream(error.getStackTrace()).limit(6).toList());
+        long initialDelayMs = switch (category) {
+            case NETWORK_ERROR, AUDIO_DEVICE -> 1_000L;
+            case RATE_LIMITED -> 10_000L;
+            default -> 0L;
+        };
+        if (retry != null && initialDelayMs > 0 && retries < MAX_PLAYBACK_RETRIES) {
+            pending = null;
+            output.stop();
+            retryAtMs = monotonicMillis.getAsLong() + (initialDelayMs << retries);
+            retries++;
+            pendingRetry = retry;
+            state = State.RETRYING; message = "modernmusic.status.retrying";
+            return;
+        }
         cancelPending(); output.stop(); state = State.ERROR;
         message = category.translationKey();
     }

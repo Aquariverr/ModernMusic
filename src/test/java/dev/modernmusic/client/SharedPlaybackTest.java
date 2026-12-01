@@ -8,6 +8,7 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -32,6 +33,7 @@ class SharedPlaybackTest {
     static final class Provider implements MusicProvider {
         final Map<SongId, CompletableFuture<Track>> requests = new HashMap<>();
         boolean delayed;
+        boolean resolutionOffline;
         int resolves;
         public CompletableFuture<Track> getTrack(SongId song) {
             if (!delayed) return CompletableFuture.completedFuture(new Track(song, "Track", List.of(), 1_000));
@@ -39,7 +41,9 @@ class SharedPlaybackTest {
             requests.put(song, request); return request;
         }
         public CompletableFuture<PlaybackResource> resolvePlayback(SongId song) {
-            resolves++; return CompletableFuture.completedFuture(new PlaybackResource(song, URI.create("https://m801.music.126.net/test.mp3"), Instant.now().plusSeconds(60)));
+            resolves++;
+            if (resolutionOffline) return CompletableFuture.failedFuture(new MusicException(MusicError.NETWORK_ERROR));
+            return CompletableFuture.completedFuture(new PlaybackResource(song, URI.create("https://m801.music.126.net/test.mp3"), Instant.now().plusSeconds(60)));
         }
         void complete(long song) { requests.get(new SongId(song)).complete(new Track(new SongId(song), "Track " + song, List.of(), 1_000)); }
         public void close() {}
@@ -148,6 +152,77 @@ class SharedPlaybackTest {
             player.synchronizeRoom(11_000, 1_000); assertEquals(300, output.snapshot().positionMs()); assertEquals(AudioOutput.State.PAUSED, output.snapshot().state());
             player.synchronizeRoom(12_200, 2_000); assertEquals(500, output.snapshot().positionMs()); assertEquals(AudioOutput.State.PLAYING, output.snapshot().state());
             assertEquals(1, output.loads);
+        }
+    }
+    @Test void localRetryFollowsTheLatestRoomPauseAndPosition() throws Exception {
+        Queue<Runnable> main = new ConcurrentLinkedQueue<>();
+        var provider = new Provider(); var output = new Output(); var clock = new AtomicLong();
+        try (var player = new PlaybackController(provider, (uri, max) -> Mp3DecoderTest.silentMp3(), output, main::add, null, clock::get)) {
+            player.roomCommands((action, value) -> fail("Local recovery sent room command " + action));
+            provider.resolutionOffline = true;
+            player.applyRoom(room(1, 1, 0, RoomSnapshot.State.PLAYING, 0, 10_000));
+            pump(main, () -> player.state() == PlaybackController.State.RETRYING);
+
+            player.applyRoom(room(2, 1, 0, RoomSnapshot.State.PAUSED, 350, 11_000));
+            provider.resolutionOffline = false;
+            clock.set(1_000); player.tick(1);
+            pump(main, () -> output.loads == 1);
+            assertEquals(AudioOutput.State.PAUSED, output.snapshot().state());
+            player.synchronizeRoom(12_000, clock.get());
+            assertEquals(350, output.snapshot().positionMs()); assertEquals(AudioOutput.State.PAUSED, output.snapshot().state());
+
+            player.applyRoom(room(3, 1, 0, RoomSnapshot.State.PLAYING, 350, 13_000));
+            player.synchronizeRoom(13_200, 2_200);
+            assertEquals(550, output.snapshot().positionMs()); assertEquals(AudioOutput.State.PLAYING, output.snapshot().state());
+            assertEquals(2, provider.resolves);
+        }
+    }
+    @Test void muteTrackChangeAndLeaveCancelPendingRoomRetries() {
+        var provider = new Provider(); var output = new Output(); var clock = new AtomicLong();
+        provider.resolutionOffline = true;
+        try (var player = new PlaybackController(provider, (uri, max) -> new byte[0], output, Runnable::run, null, clock::get)) {
+            player.roomCommands((action, value) -> fail("Local recovery sent room command " + action));
+            var first = room(1, 1, 0, RoomSnapshot.State.PLAYING, 0, 10_000);
+            player.applyRoom(first);
+            assertEquals(PlaybackController.State.RETRYING, player.state());
+            player.applyRoom(first, false);
+            clock.set(1_000); player.tick(1);
+            assertEquals(PlaybackController.State.STOPPED, player.state()); assertEquals(1, provider.resolves);
+
+            player.applyRoom(first);
+            assertEquals(2, provider.resolves);
+            clock.set(1_500);
+            player.applyRoom(room(2, 2, 1, RoomSnapshot.State.PLAYING, 0, 11_500));
+            assertEquals(PlaybackController.State.RETRYING, player.state()); assertEquals(new SongId(43), player.track().id());
+            clock.set(2_000); player.tick(1);
+            assertEquals(3, provider.resolves, "Previous song's retry should have been cancelled");
+
+            player.applyRoom(null);
+            clock.set(10_000); player.tick(1);
+            assertFalse(player.shared()); assertEquals(3, provider.resolves); assertEquals(0, output.loads);
+        }
+    }
+    @Test void newRoomPlaybackOfTheSameSongSupersedesDeviceRetry() throws Exception {
+        Queue<Runnable> main = new ConcurrentLinkedQueue<>();
+        var provider = new Provider(); var output = new Output(); var clock = new AtomicLong();
+        try (var player = new PlaybackController(provider, (uri, max) -> Mp3DecoderTest.silentMp3(), output, main::add, null, clock::get)) {
+            player.roomCommands((action, value) -> fail("Local recovery sent room command " + action));
+            player.applyRoom(room(1, 1, 0, RoomSnapshot.State.PLAYING, 0, 10_000));
+            pump(main, () -> output.loads == 1);
+            player.synchronizeRoom(10_500, 0); player.tick(1);
+            output.value = new AudioOutput.Snapshot(AudioOutput.State.ERROR, 500, 1_000);
+            player.tick(1);
+            assertEquals(PlaybackController.State.RETRYING, player.state());
+            int seeks = output.seeks;
+            player.synchronizeRoom(10_900, 900);
+            assertEquals(seeks, output.seeks, "A recovering device should align after it is reopened");
+
+            player.applyRoom(room(2, 2, 0, RoomSnapshot.State.PLAYING, 0, 12_000));
+            pump(main, () -> output.loads == 2);
+            player.synchronizeRoom(12_100, 1_000);
+            clock.set(3_000); player.tick(1);
+            assertEquals(2, output.loads); assertEquals(1, provider.resolves);
+            assertEquals(100, output.snapshot().positionMs()); assertEquals(PlaybackController.State.PLAYING, player.state());
         }
     }
     @Test void pauseAndQueueEditsKeepBufferAndServerOwnsNaturalAdvance() throws Exception {

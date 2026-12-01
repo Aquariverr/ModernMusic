@@ -8,6 +8,8 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlaybackControllerTest {
@@ -133,14 +135,129 @@ class PlaybackControllerTest {
             assertEquals(PlaybackController.State.PLAYING, player.state()); assertEquals(2, provider.resolves);
         }
     }
-    @Test void repeatedCdnRejectionStopsAfterOneRefreshAndOtherFailuresAreNotRetried() throws Exception {
-        for (MusicError error : List.of(MusicError.RESOURCE_UNAVAILABLE, MusicError.RATE_LIMITED, MusicError.NETWORK_ERROR)) {
+    @Test void repeatedCdnRejectionStopsAfterOneRefreshAndPermanentErrorsFailImmediately() throws Exception {
+        for (MusicError error : List.of(MusicError.RESOURCE_UNAVAILABLE, MusicError.RESOURCE_TOO_LARGE, MusicError.UNSUPPORTED_FORMAT)) {
             Queue<Runnable> main = new ConcurrentLinkedQueue<>(); ResourceProvider provider = new ResourceProvider();
             try (var player = new PlaybackController(provider, (uri, max) -> { throw new MusicException(error); }, new Output(), main::add)) {
                 player.add("42"); settle(player, main);
                 assertEquals(PlaybackController.State.ERROR, player.state()); assertEquals(error.translationKey(), player.message());
                 assertEquals(error == MusicError.RESOURCE_UNAVAILABLE ? 2 : 1, provider.resolves);
             }
+        }
+    }
+
+    @Test void transientFailuresInMetadataResolutionAndDownloadRecoverOnTheSameSong() throws Exception {
+        var clock = new AtomicLong();
+        var main = new ConcurrentLinkedQueue<Runnable>();
+        var provider = new ResourceProvider() {
+            int details, resolutions;
+            @Override public CompletableFuture<Track> getTrack(SongId id) {
+                if (++details == 1) return CompletableFuture.failedFuture(new MusicException(MusicError.NETWORK_ERROR));
+                return super.getTrack(id);
+            }
+            @Override public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) {
+                if (++resolutions == 1) return CompletableFuture.failedFuture(new MusicException(MusicError.NETWORK_ERROR));
+                return super.resolvePlayback(id);
+            }
+        };
+        var downloads = new AtomicInteger();
+        try (var player = new PlaybackController(provider, (uri, max) -> {
+            if (downloads.incrementAndGet() == 1) throw new MusicException(MusicError.NETWORK_ERROR);
+            return Mp3DecoderTest.silentMp3();
+        }, new Output(), main::add, null, clock::get)) {
+            player.add("42");
+            for (long delay : List.of(1000L, 2000L, 4000L)) {
+                settle(player, main);
+                assertEquals(PlaybackController.State.RETRYING, player.state());
+                assertEquals(delay / 1_000, player.secondsUntilRetry());
+                if (delay == 1_000) player.togglePause();
+                clock.addAndGet(delay - 1);
+                player.tick(1);
+                assertEquals(PlaybackController.State.RETRYING, player.state());
+                assertEquals(1, player.secondsUntilRetry());
+                clock.incrementAndGet();
+                player.tick(1);
+            }
+            settle(player, main);
+            assertEquals(PlaybackController.State.PAUSED, player.state());
+            player.togglePause();
+            assertEquals(PlaybackController.State.PLAYING, player.state());
+            assertEquals(new SongId(42), player.track().id());
+            assertEquals(2, provider.details);
+            assertEquals(2, provider.resolutions);
+            assertEquals(2, downloads.get());
+        }
+    }
+
+    @Test void backoffStopsAtThreeRetriesAndManualReplayStartsAFreshBudget() {
+        for (var error : List.of(MusicError.NETWORK_ERROR, MusicError.RATE_LIMITED)) {
+            var clock = new AtomicLong();
+            var provider = new ResourceProvider() {
+                @Override public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) {
+                    resolves++;
+                    return CompletableFuture.failedFuture(new MusicException(error));
+                }
+            };
+            long initialDelay = error == MusicError.NETWORK_ERROR ? 1_000 : 10_000;
+            try (var player = new PlaybackController(provider, (uri, max) -> fail("Unexpected download"),
+                    new Output(), Runnable::run, null, clock::get)) {
+                player.add("42");
+                for (int retry = 0; retry < 3; retry++) {
+                    assertEquals(PlaybackController.State.RETRYING, player.state());
+                    clock.addAndGet((initialDelay << retry) - 1);
+                    player.tick(1);
+                    assertEquals(1 + retry, provider.resolves);
+                    clock.incrementAndGet();
+                    player.tick(1);
+                    assertEquals(2 + retry, provider.resolves);
+                }
+                assertEquals(PlaybackController.State.ERROR, player.state());
+                assertEquals(error.translationKey(), player.message());
+                clock.addAndGet(120_000);
+                player.tick(1);
+                assertEquals(4, provider.resolves);
+
+                player.play(0);
+                assertEquals(PlaybackController.State.RETRYING, player.state());
+                assertEquals(5, provider.resolves);
+                clock.addAndGet(initialDelay);
+                player.tick(1);
+                assertEquals(6, provider.resolves);
+                player.stop();
+                clock.addAndGet(120_000);
+                player.tick(1);
+                assertEquals(PlaybackController.State.STOPPED, player.state());
+                assertEquals(6, provider.resolves);
+            }
+        }
+    }
+
+    @Test void switchingSongsDiscardsOldRetryDuringBackoff() throws Exception {
+        var clock = new AtomicLong();
+        var main = new ConcurrentLinkedQueue<Runnable>();
+        var provider = new ResourceProvider() {
+            int firstSongAttempts;
+            @Override public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) {
+                if (id.equals(new SongId(1))) {
+                    firstSongAttempts++;
+                    return CompletableFuture.failedFuture(new MusicException(MusicError.NETWORK_ERROR));
+                }
+                return super.resolvePlayback(id);
+            }
+        };
+        try (var player = new PlaybackController(provider, (uri, max) -> Mp3DecoderTest.silentMp3(),
+                new Output(), main::add, null, clock::get)) {
+            player.add("1");
+            settle(player, main);
+            assertEquals(PlaybackController.State.RETRYING, player.state());
+            player.add("2");
+            player.play(1);
+            settle(player, main);
+            clock.addAndGet(120_000);
+            player.tick(1);
+            assertEquals(PlaybackController.State.PLAYING, player.state());
+            assertEquals(new SongId(2), player.track().id());
+            assertEquals(1, provider.firstSongAttempts);
         }
     }
     @Test void clearingQueueDiscardsPendingRefreshEvenIfProviderCannotCancel() throws Exception {

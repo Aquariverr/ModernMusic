@@ -12,6 +12,8 @@ class JavaSoundOutputTest {
     static final class Device {
         final AtomicInteger opens = new AtomicInteger(), closes = new AtomicInteger(), active = new AtomicInteger();
         boolean fail;
+        volatile long frames;
+        volatile boolean failPosition;
         SourceDataLine create(AudioFormat format) {
             return (SourceDataLine) Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{SourceDataLine.class}, (proxy, method, args) -> {
                 return switch (method.getName()) {
@@ -24,7 +26,10 @@ class JavaSoundOutputTest {
                     case "equals" -> proxy == args[0];
                     case "hashCode" -> System.identityHashCode(proxy);
                     case "toString" -> "TestSourceDataLine";
-                    case "getLongFramePosition" -> 0L;
+                    case "getLongFramePosition" -> {
+                        if (failPosition) throw new IllegalStateException("Device disconnected");
+                        yield frames;
+                    }
                     case "available" -> 8192;
                     case "write" -> args[2];
                     default -> null;
@@ -110,8 +115,39 @@ class JavaSoundOutputTest {
     @Test void failedOpenClosesPartialDeviceAndDropsPcm() throws Exception {
         Device device = new Device(); device.fail = true;
         try (var output = new JavaSoundOutput(device::create)) {
-            output.load(PCM); await(() -> output.snapshot().state() == AudioOutput.State.ERROR);
+            output.load(PCM, 250, false); await(() -> output.snapshot().state() == AudioOutput.State.ERROR);
+            assertEquals(new AudioOutput.Snapshot(AudioOutput.State.ERROR, 250, PCM.durationMs()), output.snapshot());
             assertEquals(1, device.closes.get()); assertNull(requested(output));
+        }
+    }
+    @Test void disconnectedDeviceReportsPlayedPositionAndReopensAtThatPosition() throws Exception {
+        Device device = new Device();
+        try (var output = new JavaSoundOutput(device::create)) {
+            output.load(PCM, 200, false);
+            await(() -> output.snapshot().state() == AudioOutput.State.PLAYING);
+            device.frames = PCM.sampleRate() / 2;
+            await(() -> output.snapshot().positionMs() == 700);
+            device.failPosition = true;
+            await(() -> output.snapshot().state() == AudioOutput.State.ERROR);
+            var failure = output.snapshot();
+            assertEquals(new AudioOutput.Snapshot(AudioOutput.State.ERROR, 700, PCM.durationMs()), failure);
+            assertEquals(0, device.active.get()); assertNull(requested(output));
+            device.failPosition = false;
+            output.load(PCM, failure.positionMs(), true);
+            await(() -> output.snapshot().state() == AudioOutput.State.PAUSED);
+            assertEquals(700, output.snapshot().positionMs()); assertEquals(2, device.opens.get());
+        }
+    }
+    @Test void failureDuringSeekReportsTheNewTarget() throws Exception {
+        Device device = new Device();
+        try (var output = new JavaSoundOutput(device::create)) {
+            output.load(PCM, 200, true);
+            await(() -> output.snapshot().state() == AudioOutput.State.PAUSED);
+            device.failPosition = true;
+            output.seek(800);
+            await(() -> output.snapshot().state() == AudioOutput.State.ERROR);
+            assertEquals(new AudioOutput.Snapshot(AudioOutput.State.ERROR, 800, PCM.durationMs()), output.snapshot());
+            assertEquals(0, device.active.get()); assertNull(requested(output));
         }
     }
 }

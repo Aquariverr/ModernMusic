@@ -241,6 +241,8 @@
   "modernmusic.hud.save_failed": "设置保存失败，请检查 config 目录权限后重试。",
   "modernmusic.status.loading": "加载中",
   "modernmusic.status.error": "播放失败",
+  "modernmusic.status.retrying": "等待自动重试",
+  "modernmusic.status.retry_in": "%s 秒后自动重试播放",
   "modernmusic.auth.restoring": "正在恢复记住的登录…",
   "modernmusic.auth.restored": "已自动登录。若网易云使会话失效，将提示重新登录。",
   "modernmusic.auth.forgotten": "登录信息已删除，重启后不再自动登录。",
