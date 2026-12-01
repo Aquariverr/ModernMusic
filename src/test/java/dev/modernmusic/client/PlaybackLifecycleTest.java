@@ -8,6 +8,8 @@ import java.net.URI;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -58,13 +60,50 @@ class PlaybackLifecycleTest {
         public CompletableFuture<Lyrics> getLyrics(SongId id) { return lyrics; }
         public void close() {}
     }
-    @Test void deviceFailureReleasesDecodedBufferAndCancelsLyrics() throws Exception {
+    @Test void deviceRetriesReusePcmAndReleaseItAndPendingLyricsAfterExhaustion() throws Exception {
         var main = new ConcurrentLinkedQueue<Runnable>(); var output = new SharedPlaybackTest.Output(); var provider = new Provider();
-        try (var player = new PlaybackController(provider, (uri, max) -> Mp3DecoderTest.silentMp3(), output, main::add)) {
+        var clock = new AtomicLong();
+        var downloads = new AtomicInteger();
+        try (var player = new PlaybackController(provider, (uri, max) -> {
+            downloads.incrementAndGet(); return Mp3DecoderTest.silentMp3();
+        }, output, main::add, null, clock::get)) {
             player.add("1"); SharedPlaybackTest.pump(main, () -> player.bufferedBytes() > 0);
-            output.value = new AudioOutput.Snapshot(AudioOutput.State.ERROR, 0, 0); player.tick(1);
+            long bytes = player.bufferedBytes();
+            var failure = new AudioOutput.Snapshot(AudioOutput.State.ERROR, 700, player.audio().durationMs());
+            for (long delay : List.of(1_000L, 2_000L, 4_000L)) {
+                int loads = output.loads;
+                output.value = failure; player.tick(1);
+                assertEquals(PlaybackController.State.RETRYING, player.state());
+                assertEquals(bytes, player.bufferedBytes()); assertFalse(provider.lyrics.isDone());
+                assertFalse(player.suppressesGameMusic());
+                clock.addAndGet(delay - 1); player.tick(1);
+                assertEquals(loads, output.loads);
+                clock.incrementAndGet(); player.tick(1);
+                assertEquals(loads + 1, output.loads);
+                assertEquals(700, player.audio().positionMs());
+            }
+            output.value = failure; player.tick(1);
             assertEquals(PlaybackController.State.ERROR, player.state()); assertEquals(0, player.bufferedBytes());
+            assertEquals(MusicError.AUDIO_DEVICE.translationKey(), player.message());
             assertTrue(provider.lyrics.isCancelled()); assertFalse(player.suppressesGameMusic());
+            clock.addAndGet(60_000); player.tick(1);
+            assertEquals(4, output.loads); assertEquals(1, downloads.get());
+        }
+    }
+    @Test void deviceRecoveryKeepsThePlaybackPositionPauseAndLyrics() throws Exception {
+        var main = new ConcurrentLinkedQueue<Runnable>(); var output = new SharedPlaybackTest.Output(); var provider = new Provider();
+        var clock = new AtomicLong();
+        try (var player = new PlaybackController(provider, (uri, max) -> Mp3DecoderTest.silentMp3(), output, main::add, null, clock::get)) {
+            player.add("1"); SharedPlaybackTest.pump(main, () -> player.bufferedBytes() > 0);
+            player.tick(1); player.seek(650); player.togglePause();
+            output.value = new AudioOutput.Snapshot(AudioOutput.State.ERROR, 650, output.value.durationMs());
+            player.tick(1); assertEquals(PlaybackController.State.RETRYING, player.state());
+            var lyrics = Lyrics.parse("[00:00]Fixture", "");
+            provider.lyrics.complete(lyrics); SharedPlaybackTest.pump(main, () -> player.lyrics() == lyrics);
+            clock.addAndGet(1_000); player.tick(1); player.tick(1);
+            assertEquals(PlaybackController.State.PAUSED, player.state());
+            assertEquals(650, player.audio().positionMs()); assertSame(lyrics, player.lyrics());
+            assertEquals(2, output.loads);
         }
     }
     @Test void thousandsOfSharedQueueChangesDiscardOldMetadataAndPreserveLocalLibrary() throws Exception {

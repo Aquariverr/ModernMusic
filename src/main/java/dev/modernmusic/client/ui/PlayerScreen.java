@@ -411,8 +411,18 @@ public final class PlayerScreen extends MusicScreen {
         boolean expiredAccount = !identity.server() && account != null && account.message().equals("modernmusic.error.auth_expired") && player.personalQueue().entries().isEmpty();
         boolean sharedUnavailable = identity.server() && !identity.ready();
         String roomMessage = player.shared() && dev.modernmusic.client.RoomClient.instance() != null ? dev.modernmusic.client.RoomClient.instance().message() : "";
-        String status = inputError != null ? translated(inputError) : sharedUnavailable ? translated(identity.statusKey()) : !roomMessage.isEmpty() ? translated(roomMessage) : player.queueStorageMessage() != null ? translated(player.queueStorageMessage()) : expiredAccount ? translated(account.message()) : player.state() == PlaybackController.State.ERROR ? translated(player.message()) : player.importMessage() != null
-                ? Component.translatable(player.importMessage(), player.importedCount(), player.importTotal(), player.importSkipped()).getString() : translated(player.message());
+        String status;
+        if (inputError != null) status = translated(inputError);
+        else if (sharedUnavailable) status = translated(identity.statusKey());
+        else if (player.state() == PlaybackController.State.RETRYING)
+            status = Component.translatable("modernmusic.status.retry_in", player.secondsUntilRetry()).getString();
+        else if (player.state() == PlaybackController.State.ERROR) status = translated(player.message());
+        else if (!roomMessage.isEmpty()) status = translated(roomMessage);
+        else if (player.queueStorageMessage() != null) status = translated(player.queueStorageMessage());
+        else if (expiredAccount) status = translated(account.message());
+        else if (player.importMessage() != null)
+            status = Component.translatable(player.importMessage(), player.importedCount(), player.importTotal(), player.importSkipped()).getString();
+        else status = translated(player.message());
         if (identity.server()) status = translated("modernmusic.shared.source_short") + " · " + status;
         boolean failed = inputError != null || expiredAccount || sharedUnavailable || player.state() == PlaybackController.State.ERROR;
         int statusX = left + (narrow ? 152 : 104), statusWidth = left + panelWidth - 84 - statusX;
