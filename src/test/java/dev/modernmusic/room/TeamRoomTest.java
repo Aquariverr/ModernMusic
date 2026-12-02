@@ -116,13 +116,15 @@ class TeamRoomTest {
         parties.remove(member);
         rejected("member", () -> rooms.append(member, request, now += 1_000));
         rejected("member", () -> raw(member, room, ADD, 43));
+        rejected("team_required", () -> join(member));
         assertNull(rooms.current(member)); assertEquals(List.of("42"), rooms.current(owner).songs());
     }
-    @Test void switchingPartiesRequiresFreshExplicitJoinAndKeepsOtherQueueIsolated() {
-        join(owner); join(member); join(other); command(owner, ADD, 42); command(other, ADD, 43);
+    @Test void switchingPartiesRequiresFreshExplicitJoinAndIsolatesQueuesAndGrants() {
+        join(owner); join(member); join(other); command(owner, REQUESTER, 1); command(owner, ADD, 42); command(other, ADD, 43);
         parties.put(member, party(otherTeam, other, false));
         assertTrue(rooms.reconcileTeams()); assertNull(rooms.current(member));
         join(member); assertEquals(List.of("43"), rooms.current(member).songs());
+        rejected("request_permission", () -> command(member, ADD, 44));
         assertEquals(List.of("42"), rooms.current(owner).songs());
     }
     @Test void disbandAndManagerShutdownRemoveRoomsWhileOrdinaryGroupsSurvive() {
@@ -134,16 +136,23 @@ class TeamRoomTest {
         state = TeamDirectory.State.UNAVAILABLE; rooms.tick(now);
         assertNull(rooms.current(owner)); assertEquals(1, rooms.snapshots().size());
     }
-    @Test void disconnectRequiresRejoinButLastListenerPreservesPlaylist() {
-        join(owner); join(member); command(owner, ADD, 42); var original = rooms.current(owner);
-        rooms.disconnect(owner); assertNull(rooms.current(owner)); assertFalse(rooms.current(member).canControl(member));
+    @Test void disconnectAndEmptyRoomPreserveThePlaylistAndDjGrantUntilRevoked() {
+        join(owner); join(member); command(owner, DJ, 1); command(owner, ADD, 42); var original = rooms.current(owner);
+        rooms.disconnect(member); assertNull(rooms.current(member));
+        join(member); assertTrue(rooms.current(member).canControl(member));
+        rooms.disconnect(owner); assertNull(rooms.current(owner)); assertTrue(rooms.current(member).canControl(member));
         join(owner); assertEquals(original.id(), rooms.current(owner).id());
         command(owner, LEAVE, 0); command(member, LEAVE, 0);
         assertTrue(rooms.snapshots().isEmpty()); assertTrue(parties.containsKey(member));
         join(member); assertNotEquals(original.id(), rooms.current(member).id()); assertEquals(List.of("42"), rooms.current(member).songs());
         assertEquals(RoomSnapshot.State.STOPPED, rooms.current(member).state());
+        command(member, PLAY, 0);
+        join(owner); command(owner, DJ, 0);
+        command(owner, LEAVE, 0); command(member, LEAVE, 0);
+        join(member); rejected("permission", () -> command(member, PLAY, 0));
+        rejected("request_permission", () -> command(member, ADD, 43));
     }
-    @Test void restartRestoresTeamPlaylistAndModeWithoutRestoringMembersDjsOrPlayback() {
+    @Test void restartRestoresTeamPlaylistModeAndGrantsWithoutRestoringActiveMembersOrPlayback() {
         join(owner); join(member); command(owner, DJ, 1);
         command(member, ADD, 42); command(member, ADD, 43); command(member, PLAY, 1); command(member, MODE, 0);
         var old = rooms.current(owner);
@@ -156,7 +165,7 @@ class TeamRoomTest {
         restarted.execute(member, "Member", new RoomCommand(JOIN_TEAM, null, null, -1, "", 0), null, now);
         var restored = restarted.current(member);
         assertEquals(old.songs(), restored.songs()); assertEquals(old.index(), restored.index()); assertEquals(old.mode(), restored.mode());
-        assertEquals(owner, restored.owner()); assertFalse(restored.canControl(member));
+        assertEquals(owner, restored.owner()); assertTrue(restored.canControl(member)); assertFalse(restored.canManage(member));
         assertEquals(RoomSnapshot.State.STOPPED, restored.state()); assertEquals(0, restored.positionMs());
         assertNotEquals(old.epoch(), restored.epoch());
         restarted.execute(owner, "Owner", new RoomCommand(JOIN_TEAM, null, null, -1, "", 0), null, now);

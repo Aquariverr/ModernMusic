@@ -252,6 +252,7 @@ neoForge {
             run.loadedMods.set(smokeMods)
             run.gameDirectory = project.file('runs/lifecycle-smoke')
             run.systemProperty 'modernmusic.lifecycleSmoke', 'true'
+            run.systemProperty 'modernmusic.soloLyricsSmoke', gradleProviders.gradleProperty('soloLyricsSmoke').getOrElse('false')
         }
         fontSmoke { RunModel run ->
             run.client()
@@ -290,6 +291,10 @@ neoForge {
             run.systemProperty 'modernmusic.audioSmoke', gradleProviders.gradleProperty('audioSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.sharedSmoke', gradleProviders.gradleProperty('sharedSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.ftbSmoke', gradleProviders.gradleProperty('ftbSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.ftbRestartSmoke', gradleProviders.gradleProperty('ftbRestartSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.albumSmoke', gradleProviders.gradleProperty('albumSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.compassHudSmoke', gradleProviders.gradleProperty('compassHudSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.roomLyricSmoke', gradleProviders.gradleProperty('roomLyricSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.roomUiSmoke', gradleProviders.gradleProperty('roomUiSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.publicRoomSmoke', gradleProviders.gradleProperty('publicRoomSmoke').getOrElse('false')
             run.programArguments.addAll('--username', 'RoomHost')
@@ -303,6 +308,10 @@ neoForge {
             run.systemProperty 'modernmusic.audioSmoke', gradleProviders.gradleProperty('audioSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.sharedSmoke', gradleProviders.gradleProperty('sharedSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.ftbSmoke', gradleProviders.gradleProperty('ftbSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.ftbRestartSmoke', gradleProviders.gradleProperty('ftbRestartSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.albumSmoke', gradleProviders.gradleProperty('albumSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.compassHudSmoke', gradleProviders.gradleProperty('compassHudSmoke').getOrElse('false')
+            run.systemProperty 'modernmusic.roomLyricSmoke', gradleProviders.gradleProperty('roomLyricSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.roomUiSmoke', gradleProviders.gradleProperty('roomUiSmoke').getOrElse('false')
             run.systemProperty 'modernmusic.publicRoomSmoke', gradleProviders.gradleProperty('publicRoomSmoke').getOrElse('false')
             run.programArguments.addAll('--username', 'RoomGuest')

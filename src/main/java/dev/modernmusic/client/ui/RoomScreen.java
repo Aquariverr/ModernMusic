@@ -130,7 +130,7 @@ public final class RoomScreen extends MusicScreen {
             var action = PlayerInputAction.resolve(musicInput.getValue(), playlistInput, rooms.player().platform());
             if (action == PlayerInputAction.SEARCH) { searchMusic(); return; }
             boolean playlist = action == PlayerInputAction.PLAYLIST;
-            if (playlistInput != playlist) { playlistInput = playlist; rebuildWidgets(); }
+            if (action != PlayerInputAction.ALBUM && playlistInput != playlist) { playlistInput = playlist; rebuildWidgets(); }
             addMusic();
         } catch (SongReferenceParser.InputException invalid) { inputError = invalid.translationKey(); }
     }

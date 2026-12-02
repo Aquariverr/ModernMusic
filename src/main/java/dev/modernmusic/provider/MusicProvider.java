@@ -22,6 +22,9 @@ public interface MusicProvider extends AutoCloseable {
     default CompletableFuture<dev.modernmusic.domain.Playlist> getPlaylist(SongId id) {
         return CompletableFuture.failedFuture(new MusicException(MusicError.UNAVAILABLE));
     }
+    default CompletableFuture<dev.modernmusic.domain.Playlist> getAlbum(SongId id) {
+        return CompletableFuture.failedFuture(new MusicException(MusicError.UNAVAILABLE));
+    }
     default CompletableFuture<dev.modernmusic.domain.SongSearchResult> searchSongs(String query, int offset, int limit) {
         return CompletableFuture.failedFuture(new MusicException(MusicError.UNAVAILABLE));
     }

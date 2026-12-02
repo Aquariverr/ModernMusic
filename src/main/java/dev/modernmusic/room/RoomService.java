@@ -56,11 +56,21 @@ public final class RoomService {
         persistentRooms.clear();
         for (var value : saved) persistentRooms.put(value.id(), value);
     }
-    /** Persistent playlist only; room membership and the playback clock are session-local. */
-    public record TeamQueue(UUID team, List<SongId> songs, int selected, PlaybackMode mode) {
+    /** Saved team playlist and explicit grants. FTB still determines membership and ownership. */
+    public record TeamQueue(UUID team, List<SongId> songs, int selected, PlaybackMode mode,
+                            List<RoomSnapshot.Member> grants) {
+        public TeamQueue(UUID team, List<SongId> songs, int selected, PlaybackMode mode) {
+            this(team, songs, selected, mode, List.of());
+        }
         public TeamQueue {
-            Objects.requireNonNull(team); songs = List.copyOf(songs);
+            Objects.requireNonNull(team); songs = List.copyOf(songs); grants = List.copyOf(grants);
             if (songs.stream().anyMatch(SongId::isClientLocal)) throw new IllegalArgumentException("local_audio");
+            var ids = new HashSet<UUID>();
+            for (var grant : grants) {
+                if (grant.id() == null || !ids.add(grant.id()) || grant.name() == null || grant.name().isBlank()
+                        || grant.name().length() > 16 || grant.dj() == grant.requester() || grant.administrator())
+                    throw new IllegalArgumentException("room_member");
+            }
             new PlaybackQueue().restore(songs, selected, mode);
         }
     }
@@ -79,7 +89,8 @@ public final class RoomService {
             if (!saved.equals(persistentRooms.put(room.id, saved))) persistenceRevision++;
             return;
         }
-        var saved = new TeamQueue(room.teamId, room.queue.entries(), room.queue.index(), room.queue.mode());
+        var saved = new TeamQueue(room.teamId, room.queue.entries(), room.queue.index(), room.queue.mode(),
+                new ArrayList<>(room.grants.values()));
         if (!saved.equals(teamQueues.put(room.teamId, saved))) teamQueueRevision++;
     }
     private final Map<UUID, Room> rooms = new LinkedHashMap<>();
@@ -110,8 +121,12 @@ public final class RoomService {
             for (var member : saved.members()) grants.put(member.id(), member);
             queue.restore(saved.songs(), saved.selected(), saved.mode());
         }
-        Room(TeamDirectory.Party party) {
+        Room(TeamDirectory.Party party, TeamQueue saved) {
             id = UUID.randomUUID(); teamId = party.id(); owner = party.owner(); name = party.name();
+            if (saved != null) {
+                queue.restore(saved.songs(), saved.selected(), saved.mode());
+                for (var grant : saved.grants()) grants.put(grant.id(), grant);
+            }
         }
     }
     public RoomService() { this(TeamDirectory.ABSENT); }
@@ -259,12 +274,12 @@ public final class RoomService {
             Room room = rooms.values().stream().filter(r -> party.id().equals(r.teamId)).findFirst().orElse(null);
             if (room == null) {
                 require(privateRoomCount() < MAX_ROOMS, "full");
-                room = new Room(party); rooms.put(room.id, room);
-                var saved = teamQueues.get(party.id());
-                if (saved != null) room.queue.restore(saved.songs(), saved.selected(), saved.mode());
+                room = new Room(party, teamQueues.get(party.id())); rooms.put(room.id, room);
             }
             require(room.members.size() < MAX_MEMBERS, "full");
-            room.members.put(sender, new RoomSnapshot.Member(sender, senderName, false));
+            var grant = room.grants.get(sender);
+            room.members.put(sender, new RoomSnapshot.Member(sender, senderName,
+                    grant != null && grant.dj(), grant != null && grant.requester()));
             memberships.put(sender, room.id); room.revision++; return;
         }
         if (command.action() == RoomCommand.Action.CREATE) {
@@ -329,7 +344,8 @@ public final class RoomService {
                             command.action() == RoomCommand.Action.DJ && command.value() == 1,
                             command.action() == RoomCommand.Action.REQUESTER && command.value() == 1);
                     room.members.put(target, grant);
-                    if (room.teamId == null) room.grants.put(target, grant);
+                    if (room.teamId == null || grant.dj() || grant.requester()) room.grants.put(target, grant);
+                    else room.grants.remove(target);
                 }
             }
             case ADD -> {

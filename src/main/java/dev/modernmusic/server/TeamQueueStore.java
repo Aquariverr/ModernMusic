@@ -5,12 +5,13 @@ import dev.modernmusic.domain.*;
 import dev.modernmusic.storage.AtomicStoreFile;
 import dev.modernmusic.storage.SnapshotWriter;
 import dev.modernmusic.room.RoomService.TeamQueue;
+import dev.modernmusic.room.RoomSnapshot;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import org.slf4j.LoggerFactory;
 
-/** World-local FTB team playlists. */
+/** World-local FTB team playlists and member grants. */
 public final class TeamQueueStore implements AutoCloseable {
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private final Path file;
@@ -42,7 +43,16 @@ public final class TeamQueueStore implements AutoCloseable {
                 }
                 UUID team = UUID.fromString(row.get("team").getAsString());
                 if (!ids.add(team)) throw new IllegalArgumentException();
-                saved.add(new TeamQueue(team, songs, row.get("selected").getAsInt(), PlaybackMode.valueOf(row.get("mode").getAsString())));
+                var grants = new ArrayList<RoomSnapshot.Member>();
+                if (row.has("grants")) {
+                    for (var value : row.getAsJsonArray("grants")) {
+                        var grant = value.getAsJsonObject();
+                        grants.add(new RoomSnapshot.Member(UUID.fromString(grant.get("id").getAsString()),
+                                grant.get("name").getAsString(), grant.get("dj").getAsBoolean(), grant.get("requester").getAsBoolean()));
+                    }
+                }
+                saved.add(new TeamQueue(team, songs, row.get("selected").getAsInt(),
+                        PlaybackMode.valueOf(row.get("mode").getAsString()), grants));
             }
             failed = false; return List.copyOf(saved);
         } catch (Exception failure) {
@@ -59,7 +69,16 @@ public final class TeamQueueStore implements AutoCloseable {
             var row = new JsonObject(); row.addProperty("team", queue.team().toString());
             row.addProperty("selected", queue.selected()); row.addProperty("mode", queue.mode().name());
             var songs = new JsonArray(); queue.songs().forEach(song -> songs.add(song.toString()));
-            row.add("songs", songs); teams.add(row);
+            row.add("songs", songs);
+            var grants = new JsonArray();
+            for (var grant : queue.grants()) {
+                var item = new JsonObject(); grants.add(item);
+                item.addProperty("id", grant.id().toString());
+                item.addProperty("name", grant.name());
+                item.addProperty("dj", grant.dj());
+                item.addProperty("requester", grant.requester());
+            }
+            row.add("grants", grants); teams.add(row);
         }
         byte[] bytes = root.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES) throw new IllegalArgumentException();
@@ -67,7 +86,7 @@ public final class TeamQueueStore implements AutoCloseable {
     }
     private void reportFailure() {
         failed = true;
-        LoggerFactory.getLogger(TeamQueueStore.class).warn("Cannot read or save FTB team playlists: {}", file);
+        LoggerFactory.getLogger(TeamQueueStore.class).warn("Cannot read or save FTB team playlists and grants: {}", file);
     }
     @Override public void close() { writer.close(); }
 }

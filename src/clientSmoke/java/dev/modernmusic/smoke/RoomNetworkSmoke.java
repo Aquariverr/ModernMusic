@@ -8,6 +8,7 @@ import dev.modernmusic.client.ui.PlayerScreen;
 import dev.modernmusic.auth.*;
 import dev.modernmusic.domain.*;
 import dev.modernmusic.provider.*;
+import dev.modernmusic.provider.netease.NeteaseMusicProvider;
 import dev.modernmusic.room.*;
 import dev.modernmusic.network.RoomNetwork;
 import java.nio.file.*;
@@ -18,6 +19,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.*;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.server.MinecraftServer;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -31,14 +33,21 @@ public final class RoomNetworkSmoke {
     private final boolean host = "host".equals(role);
     private final boolean uiOnly = Boolean.getBoolean("modernmusic.roomUiSmoke");
     private FtbRoomScenario ftbScenario;
+    private FtbRestartScenario ftbRestartScenario;
     private SharedAccountScenario sharedScenario;
     private AudioNetworkScenario audioScenario;
     private PublicRoomScenario publicScenario;
+    private CompassHudScenario compassHudScenario;
+    private AlbumImportScenario albumScenario;
+    private RoomLyricSyncScenario roomLyricScenario;
     private LocalAudioProvider fixtureLocalAudio;
     private String fixtureAudioName;
     private final boolean audioSmoke = Boolean.getBoolean("modernmusic.audioSmoke");
     private final boolean sharedSmoke = Boolean.getBoolean("modernmusic.sharedSmoke");
     private final boolean publicSmoke = Boolean.getBoolean("modernmusic.publicRoomSmoke");
+    private final boolean compassHudSmoke = Boolean.getBoolean("modernmusic.compassHudSmoke");
+    private final boolean albumSmoke = Boolean.getBoolean("modernmusic.albumSmoke");
+    private final boolean roomLyricSmoke = Boolean.getBoolean("modernmusic.roomLyricSmoke");
     private PlaybackController player;
     private RoomClient rooms;
     private int step;
@@ -47,6 +56,7 @@ public final class RoomNetworkSmoke {
     private final List<Long> errors = new ArrayList<>();
     private boolean sawPaused, sawSeek, sawNext, sawStopped, lateAligned, permissionRejected;
     private String guestName;
+    private UUID guestRejoinRoom;
     private int loggedStep = -2;
     private long nextProgress;
     private long nextConnect;
@@ -56,6 +66,7 @@ public final class RoomNetworkSmoke {
     private int headerFrames, importFrames;
     private int uiStage, uiFrames, uiReadyFrames;
     private int fontStage;
+    private int debugStage;
     private String uiAction = "";
     public RoomNetworkSmoke(net.neoforged.bus.api.IEventBus bus) {
         bus.addListener(this::registerHud);
@@ -63,10 +74,13 @@ public final class RoomNetworkSmoke {
     }
     private void registerHud(net.neoforged.neoforge.client.event.RegisterGuiLayersEvent event) {
         // Same production HUD renderer with this isolated fixture's actual room controller.
-        if (!sharedSmoke && (!uiOnly || host)) return;
+        if (!roomLyricSmoke && !compassHudSmoke && !sharedSmoke && (!uiOnly || host)) return;
         event.registerAboveAll(net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("modernmusic_smoke", "room_hud"),
-                (graphics, delta) -> { if (fixtureHud != null) dev.modernmusic.client.ui.MusicHud.render(graphics, player, fixtureHud,
-                        graphics.guiWidth(), graphics.guiHeight(), false); });
+                (graphics, delta) -> {
+                    if (roomLyricScenario != null) roomLyricScenario.render(graphics, player, fixtureHud);
+                    else if (fixtureHud != null) dev.modernmusic.client.ui.MusicHud.render(graphics, player, fixtureHud,
+                            graphics.guiWidth(), graphics.guiHeight(), false);
+                });
     }
     private void tick(ClientTickEvent.Post event) {
         if (step == -1) return;
@@ -105,10 +119,16 @@ public final class RoomNetworkSmoke {
                     if (time < nextConnect) return;
                     if (!Files.exists(peer.resolve("room-ready.txt"))) return;
                     nextConnect = time + 2_000;
-                    ConnectScreen.startConnecting(new TitleScreen(), game, new ServerAddress("127.0.0.1", 25575),
-                            new ServerData("Room Smoke", "127.0.0.1:25575", ServerData.Type.OTHER), false, null);
+                    connectGuest(game);
                 }
                 step = 1; return;
+            }
+            if (step == 2 && Boolean.getBoolean("modernmusic.ftbRestartSmoke")) {
+                if (ftbRestartScenario == null) ftbRestartScenario = new FtbRestartScenario(host, directory, peer);
+                player.tick(1); rooms.tick();
+                String result = ftbRestartScenario.tick(game, rooms);
+                if (result != null) finish(game, result);
+                return;
             }
             if (!host && step > 1 && game.screen instanceof DisconnectedScreen)
                 throw new IllegalStateException("Unexpected disconnection during room test");
@@ -119,27 +139,20 @@ public final class RoomNetworkSmoke {
             if (step == 1) {
                 if (host) {
                     var server = game.getSingleplayerServer();
-                    var ready = new CompletableFuture<Void>();
-                    server.execute(() -> {
-                        try {
-                            if (sharedSmoke) SharedAccountFixture.install(server);
-                            server.setUsesAuthentication(false);
-                            server.getConnection().startTcpServerListener(java.net.InetAddress.getByName("127.0.0.1"), 25575);
-                            ready.complete(null);
-                        } catch (Exception failure) { ready.completeExceptionally(failure); }
-                    });
-                    ready.get(5, TimeUnit.SECONDS); Files.writeString(directory.resolve("room-ready.txt"), "READY\n");
+                    startLoopback(server, sharedSmoke); Files.writeString(directory.resolve("room-ready.txt"), "READY\n");
                 } else {
                     var field = net.minecraft.network.Connection.class.getDeclaredField("channel"); field.setAccessible(true);
                     var channel = (io.netty.channel.Channel) field.get(game.getConnection().getConnection());
                     channel.pipeline().addFirst("room-smoke-latency", new TestLatency());
                 }
                 MusicProvider provider = new MusicProvider() {
+                    private final NeteaseMusicProvider albums = albumSmoke ? AlbumImportScenario.provider() : null;
                     public CompletableFuture<Track> getTrack(SongId id) { return CompletableFuture.completedFuture(new Track(id, "Room test " + id, List.of("Fixture"), 230_000)); }
                     public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) { return CompletableFuture.completedFuture(new PlaybackResource(id,
                             java.net.URI.create("https://m801.music.126.net/fixture.mp3"), Instant.now().plusSeconds(600))); }
-                    public void close() {}
+                    public void close() { if (albums != null) albums.close(); }
                     public CompletableFuture<Lyrics> getLyrics(SongId id) {
+                        if (roomLyricSmoke) return CompletableFuture.completedFuture(RoomLyricSyncScenario.lyrics(id));
                         return CompletableFuture.completedFuture(new Lyrics(java.util.stream.IntStream.range(0, 100)
                                 .mapToObj(i -> new Lyrics.Line(i * 2_000L, "歌词测试 · 第 " + (i + 1) + " 行", "翻译测试 · 第 " + (i + 1) + " 行")).toList()));
                     }
@@ -147,8 +160,17 @@ public final class RoomNetworkSmoke {
                         return CompletableFuture.completedFuture(new Playlist("Fixture playlist", java.util.stream.LongStream.range(50, 450)
                                 .mapToObj(SongId::new).toList(), List.of(), 500));
                     }
+                    public CompletableFuture<Playlist> getAlbum(SongId id) {
+                        return albums == null ? MusicProvider.super.getAlbum(id) : albums.getAlbum(id);
+                    }
                 };
                 byte[] mp3 = silentMp3();
+                if (albumSmoke) {
+                    var netease = new SharedPlaybackSource(provider, request -> {
+                        throw new IllegalStateException("Album metadata was requested from the server's playback source");
+                    }, () -> {}, java.time.Clock.systemUTC());
+                    provider = new MultiPlatformProvider(netease, provider);
+                }
                 if (sharedSmoke) {
                     SharedDisplayScenario.installAvatar(game);
                     provider = SharedAccountClient.connect(provider, () -> { if (player != null) player.playbackSourceChanged(); });
@@ -175,10 +197,31 @@ public final class RoomNetworkSmoke {
                 return;
             }
             fixtureAccount.tick();
+            if (roomLyricSmoke) {
+                if (roomLyricScenario == null) roomLyricScenario = new RoomLyricSyncScenario(host, directory, peer);
+                player.tick(1); rooms.tick();
+                String result = roomLyricScenario.tick(game, rooms, player, fixtureHud);
+                if (result != null) finish(game, result);
+                return;
+            }
+            if (albumSmoke) {
+                if (albumScenario == null) albumScenario = new AlbumImportScenario(host, directory, peer);
+                player.tick(1); rooms.tick();
+                String result = albumScenario.tick(game, rooms, player);
+                if (result != null) finish(game, result);
+                return;
+            }
             if (publicSmoke) {
                 if (publicScenario == null) publicScenario = new PublicRoomScenario(host, peer);
                 player.tick(1); rooms.tick();
                 String result = publicScenario.tick(game, rooms, player);
+                if (result != null) finish(game, result);
+                return;
+            }
+            if (compassHudSmoke) {
+                if (compassHudScenario == null) compassHudScenario = new CompassHudScenario(host, directory, peer);
+                player.tick(1); rooms.tick();
+                String result = compassHudScenario.tick(game, rooms, player, fixtureHud);
                 if (result != null) finish(game, result);
                 return;
             }
@@ -221,6 +264,22 @@ public final class RoomNetworkSmoke {
             }
             if (host) host(game, room, time); else guest(game, room, time);
         } catch (Throwable failure) { finish(game, "FAIL: " + role + " step=" + step + " " + failure); }
+    }
+    static void connectGuest(Minecraft game) {
+        ConnectScreen.startConnecting(new TitleScreen(), game, new ServerAddress("127.0.0.1", 25575),
+                new ServerData("Room Smoke", "127.0.0.1:25575", ServerData.Type.OTHER), false, null);
+    }
+    static void startLoopback(MinecraftServer server, boolean sharedSmoke) throws Exception {
+        var ready = new CompletableFuture<Void>();
+        server.execute(() -> {
+            try {
+                if (sharedSmoke) SharedAccountFixture.install(server);
+                server.setUsesAuthentication(false);
+                server.getConnection().startTcpServerListener(java.net.InetAddress.getByName("127.0.0.1"), 25575);
+                ready.complete(null);
+            } catch (Exception failure) { ready.completeExceptionally(failure); }
+        });
+        ready.get(5, TimeUnit.SECONDS);
     }
     private void host(Minecraft game, RoomSnapshot room, long time) throws Exception {
         if (room == null) return;
@@ -296,7 +355,7 @@ public final class RoomNetworkSmoke {
             case 16 -> {
                 if (room.members().size() != 1 || !Files.exists(peer.resolve("room-result.txt"))
                         || !Files.readString(peer.resolve("room-result.txt")).startsWith("PASS")) return;
-                finish(game, "PASS: account header / requester playlist import 398 of 500 / actual two-client room / controls / permissions; 3min P95=" + p95() + "ms");
+                finish(game, "PASS: account header / requester playlist import 398 of 500 / playback controls / DJ rejoin, revoke and kick; 3min P95=" + p95() + "ms");
             }
             default -> { }
         }
@@ -306,6 +365,11 @@ public final class RoomNetworkSmoke {
             rooms.join(rooms.update().invitations().getFirst()); since = time; step = 3; return;
         }
         if (room == null) {
+            if (step == 5) {
+                if (player.shared()) throw new IllegalStateException("Leaving the group did not restore personal playback");
+                var saved = rooms.update().savedRooms().stream().filter(entry -> entry.room().equals(guestRejoinRoom)).findFirst().orElseThrow();
+                rooms.join(saved); step = 6; return;
+            }
             if (uiOnly && uiStage == 11) {
                 if (uiFrames++ < 30) return;
                 if (player.shared() || player.track() != null || player.state() == PlaybackController.State.PLAYING)
@@ -313,12 +377,18 @@ public final class RoomNetworkSmoke {
                 capture(game, "hud-after-leave.png");
                 finish(game, "PASS: real group HUD / song and lyrics / pause / seek / resume / next / leave; group UI and tooltip"); return;
             }
-            if (step >= 4 && sawPaused && sawSeek && sawNext && sawStopped && permissionRejected && lateAligned && playlistVerified) {
+            if (step == 8 && sawPaused && sawSeek && sawNext && sawStopped && permissionRejected && lateAligned && playlistVerified) {
                 if (player.shared() || player.state() == PlaybackController.State.PLAYING) throw new IllegalStateException("Kick did not stop playback");
-                finish(game, "PASS: guest room playlist import / ordered batch / server count 398 of 500 / playback preserved / permissions / controls; 3min P95=" + p95() + "ms");
+                finish(game, "PASS: guest playlist import and playback sync / DJ grant restored after rejoin, accepted play, revoked and kicked; 3min P95=" + p95() + "ms");
             }
             return;
         }
+        if (step == 6) {
+            if (!room.id().equals(guestRejoinRoom) || !room.canControl(game.player.getUUID()))
+                throw new IllegalStateException("DJ grant was not restored on group rejoin");
+            rooms.command(PLAY, "", 0); step = 7; return;
+        }
+        if (step == 7 && !room.canRequest(game.player.getUUID())) { step = 8; return; }
         if (step == 3) {
             if (player.state() != PlaybackController.State.PLAYING) { if (time - since > 3_000) throw new IllegalStateException("Late join exceeded 3s"); return; }
             lateAligned = player.audio().positionMs() > 1_000;
@@ -356,8 +426,8 @@ public final class RoomNetworkSmoke {
         }
         if (room.index() == 1 && player.state() == PlaybackController.State.PLAYING) sawNext = true;
         if (room.state() == RoomSnapshot.State.STOPPED && player.state() == PlaybackController.State.STOPPED) sawStopped = true;
-        if (sawStopped && room.canControl(game.player.getUUID()) && room.state() == RoomSnapshot.State.STOPPED) {
-            rooms.command(PLAY, "", 0); step = 5;
+        if (step == 4 && sawStopped && room.canControl(game.player.getUUID()) && room.state() == RoomSnapshot.State.STOPPED) {
+            guestRejoinRoom = room.id(); rooms.command(LEAVE, "", 0); step = 5;
         }
     }
     private void measure(long time) {
@@ -399,7 +469,8 @@ public final class RoomNetworkSmoke {
             fixtureHud.enabled(true); game.setScreen(null);
         } else if (uiStage == 5) {
             if (game.screen != null || player.lyrics().at(player.audio().positionMs()) == null) throw new IllegalStateException("HUD not reached");
-            capture(game, "hud-group-playing.png"); hudAction("pause");
+            if (!verifyDebugScreen(game)) { uiFrames = 0; return; }
+            hudAction("pause");
         } else if (uiStage == 6) {
             if (player.state() != PlaybackController.State.PAUSED) return;
             capture(game, "hud-group-paused.png"); hudAction("seek");
@@ -416,6 +487,18 @@ public final class RoomNetworkSmoke {
             capture(game, "hud-group-next.png"); rooms.command(LEAVE, "", 0); uiStage = 11; uiFrames = 0; return;
         }
         uiStage++; uiFrames = 0; uiReadyFrames = 0;
+    }
+    private boolean verifyDebugScreen(Minecraft game) throws java.io.IOException {
+        var debug = game.getDebugOverlay();
+        boolean visible = debugStage == 1;
+        if (debug.showDebugScreen() != visible) throw new IllegalStateException("Unexpected vanilla F3 visibility");
+        switch (debugStage++) {
+            case 0 -> capture(game, "hud-group-playing.png");
+            case 1 -> capture(game, "hud-with-f3.png");
+            case 2 -> { capture(game, "hud-after-f3.png"); return true; }
+        }
+        game.keyboardHandler.keyPress(game.getWindow().getWindow(), org.lwjgl.glfw.GLFW.GLFW_KEY_F3, 0, org.lwjgl.glfw.GLFW.GLFW_RELEASE, 0);
+        return false;
     }
     private void hudAction(String action) throws java.io.IOException { Files.writeString(directory.resolve("room-hud-action.txt"), action); }
     private boolean verifyLyricFont(Minecraft game) throws Exception {

@@ -13,7 +13,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Room smoke preparation failed.' }
 foreach ($roomRole in @('host', 'guest')) {
     $roomDirectory = Join-Path $roomProjectRoot "runs/room-$roomRole-smoke"
     New-Item -ItemType Directory -Force -Path $roomDirectory | Out-Null
-    foreach ($roomMarker in @('room-ready.txt', 'room-measured.txt', 'room-late.txt', 'room-import.txt', 'room-hud-action.txt', 'room-result.txt', 'ftb-stage.txt', 'shared-personal.txt', 'shared-group.txt', 'shared-denied.txt', 'shared-restored.txt', 'shared-disabled.txt', 'shared-enabled.txt', 'shared-expired.txt', 'shared-done.txt', 'admin-denied.txt', 'admin-qr.txt', 'admin-transport.txt', 'admin-revoked.txt', 'admin-done.txt')) {
+    foreach ($roomMarker in @('room-ready.txt', 'room-measured.txt', 'room-late.txt', 'room-import.txt', 'room-hud-action.txt', 'room-result.txt', 'ftb-stage.txt', 'compass-stage.txt', 'shared-personal.txt', 'shared-group.txt', 'shared-denied.txt', 'shared-restored.txt', 'shared-disabled.txt', 'shared-enabled.txt', 'shared-expired.txt', 'shared-done.txt', 'admin-denied.txt', 'admin-qr.txt', 'admin-transport.txt', 'admin-revoked.txt', 'admin-done.txt')) {
         $roomMarkerPath = Join-Path $roomDirectory $roomMarker
         if (Test-Path -LiteralPath $roomMarkerPath) { Remove-Item -LiteralPath $roomMarkerPath }
     }

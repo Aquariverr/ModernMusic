@@ -4,7 +4,7 @@
 
 Listen to NetEase Cloud Music, QQ Music, Kugou Music, and local audio in Minecraft, with support for individual playback and synchronized listening with other players.
 
-- Search for songs, import playlists, and manage multiple playback queues.
+- Search for songs, import playlists and NetEase Cloud Music albums, and manage multiple playback queues.
 - Play, pause, skip tracks, seek, adjust the volume, and switch repeat modes.
 - View album art, lyrics, and an in-game HUD, with ten visual themes to choose from.
 - Join the server public room, create listening groups, or listen with FTB Teams teammates. Public-room administrators can appoint DJs and grant song-request permissions.

@@ -84,14 +84,23 @@ final class FtbRoomScenario {
             case 8 -> {
                 if (!peerSays("officer") || room.state() != RoomSnapshot.State.PLAYING || player.audio().positionMs() < 30_000) return null;
                 server(game, server -> party.demote(server.getPlayerList().getPlayer(hostId), List.of(server.getPlayerList().getPlayer(guestId).getGameProfile())));
-                rooms.command(DJ, "RoomGuest", 0);
-                signal("demoted"); stage++;
+                signal("dj-rejoin"); stage++;
             }
             case 9 -> {
+                if (!peerSays("dj-rejoined") || room.members().size() != 2) return null;
+                rooms.command(REQUESTER, "RoomGuest", 1);
+                signal("requester-rejoin"); stage++;
+            }
+            case 10 -> {
+                if (!peerSays("requester-rejoined") || !room.songs().contains("44")) return null;
+                rooms.command(REQUESTER, "RoomGuest", 0);
+                signal("demoted"); stage++;
+            }
+            case 11 -> {
                 if (!peerSays("demoted")) return null;
                 server(game, server -> party.leave(guestId)); since = RoomNetwork.now(); signal("left"); stage++;
             }
-            case 10 -> {
+            case 12 -> {
                 if (!peerSays("left")) { check(RoomNetwork.now() - since < 3_000, "Leave revocation exceeded 3s"); return null; }
                 server(game, server -> {
                     var guest = server.getPlayerList().getPlayer(guestId);
@@ -99,21 +108,21 @@ final class FtbRoomScenario {
                 });
                 signal("rejoin"); stage++;
             }
-            case 11 -> {
+            case 13 -> {
                 if (!peerSays("rejoined") || room.members().size() != 2) return null;
                 server(game, server -> party.transferOwnership(server.getPlayerList().getPlayer(hostId).createCommandSourceStack(), server.getPlayerList().getPlayer(guestId).getGameProfile()));
                 signal("transfer"); stage++;
             }
-            case 12 -> {
+            case 14 -> {
                 if (!peerSays("owner") || !room.owner().equals(guestId)) return null;
                 server(game, server -> party.forceDisband(server.createCommandSourceStack()));
                 since = RoomNetwork.now(); signal("disband"); stage++;
             }
-            case 13 -> {
+            case 15 -> {
                 if (!peerSays("disbanded") || room != null) { check(RoomNetwork.now() - since < 3_000, "Disband revocation exceeded 3s"); return null; }
                 rooms.command(CREATE, "M4 普通群组回归", 0); stage++;
             }
-            case 14 -> {
+            case 16 -> {
                 if (room == null) return null;
                 check(!room.isTeamRoom(), "Group retained team identity");
                 server(game, server -> {
@@ -122,15 +131,15 @@ final class FtbRoomScenario {
                 });
                 rooms.command(INVITE, Files.readString(directory.resolve("ftb-guest-name.txt")), 0); signal("group"); stage++;
             }
-            case 15 -> {
+            case 17 -> {
                 if (peerSays("group") && room != null && room.members().size() == 2) {
                     signal("done"); stage++;
                 }
             }
-            case 16 -> { if (Files.exists(peer.resolve("room-result.txt")) && Files.readString(peer.resolve("room-result.txt")).startsWith("PASS:")) {
+            case 18 -> { if (Files.exists(peer.resolve("room-result.txt")) && Files.readString(peer.resolve("room-result.txt")).startsWith("PASS:")) {
                 Path saved = game.getSingleplayerServer().getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("data/modernmusic-team-queues.json");
                 check(Files.readString(saved).contains(party.getId().toString()), "Team playlist was not saved to this world");
-                return "PASS: real FTB / owner member context menu / owner-appointed DJ resumes through player UI / playlist saved / leave and disband / ownership transfer / ordinary group recovery";
+                return "PASS: real FTB / owner member context menu / DJ resume through player UI / DJ and requester survive listening rejoin / revoked grant stays revoked / playlist saved / leave and disband / ownership transfer / ordinary group recovery";
             } }
         }
         return null;
@@ -181,34 +190,81 @@ final class FtbRoomScenario {
                 }
             }
             case 9 -> {
-                if (!peerSays("demoted") || room.canControl(game.player.getUUID())) return null;
-                rooms.command(SNAPSHOT, "", 0); sendRaw(room, STOP); stage++;
+                if (!peerSays("dj-rejoin")) return null;
+                check(room.canControl(game.player.getUUID()), "DJ permission disappeared after FTB demotion");
+                oldRoom = room;
+                game.setScreen(new RoomScreen(null, rooms)); game.screen.tick(); press(game, "modernmusic.room.leave"); stage++;
             }
             case 10 -> {
+                if (room != null) return null;
+                stopped(player);
+                check(rooms.update().team().state() == TeamStatus.State.READY, "Leaving listening removed FTB membership");
+                rooms.joinTeam(); stage++;
+            }
+            case 11 -> {
+                if (room == null) return null;
+                check(room.id().equals(oldRoom.id()) && room.canControl(game.player.getUUID()), "DJ permission lost on rejoin");
+                rooms.command(MODE, "", 0); stage++;
+            }
+            case 12 -> {
+                if (room.mode() == oldRoom.mode().next()) { signal("dj-rejoined"); stage++; }
+            }
+            case 13 -> {
+                if (!peerSays("requester-rejoin") || room.canControl(game.player.getUUID()) || !rooms.canRequest()) return null;
+                oldRoom = room;
+                rooms.command(LEAVE, "", 0); stage++;
+            }
+            case 14 -> {
+                if (room != null) return null;
+                stopped(player);
+                rooms.joinTeam(); stage++;
+            }
+            case 15 -> {
+                if (room == null) return null;
+                check(room.id().equals(oldRoom.id()) && rooms.canRequest() && !room.canControl(game.player.getUUID()),
+                        "Requester permission lost or elevated on rejoin");
+                rooms.command(ADD, "", 44); stage++;
+            }
+            case 16 -> {
+                if (room.songs().contains("44")) { signal("requester-rejoined"); stage++; }
+            }
+            case 17 -> {
+                if (!peerSays("demoted") || rooms.canRequest()) return null;
+                sendRaw(room, ADD); stage++;
+            }
+            case 18 -> {
+                if (!rooms.message().equals("modernmusic.room.error.request_permission")) return null;
+                rooms.command(SNAPSHOT, "", 0); sendRaw(room, STOP); stage++;
+            }
+            case 19 -> {
                 if (!rooms.message().equals("modernmusic.room.error.permission")) return null;
                 check(room.state() == RoomSnapshot.State.PLAYING, "Demoted controller stopped room"); oldRoom = room; signal("demoted"); stage++;
             }
-            case 11 -> {
+            case 20 -> {
                 if (!peerSays("left") || room != null) return null;
                 stopped(player); sendRaw(oldRoom, ADD); stage++;
             }
-            case 12 -> { if (rooms.message().equals("modernmusic.room.error.member")) { signal("left"); stage++; } }
-            case 13 -> {
+            case 21 -> { if (rooms.message().equals("modernmusic.room.error.member")) { signal("left"); stage++; } }
+            case 22 -> {
                 if (!peerSays("rejoin") || rooms.update().team().state() != TeamStatus.State.READY) return null;
                 check(room == null && !player.shared(), "Party rejoin auto-started listening"); rooms.joinTeam(); stage++;
             }
-            case 14 -> { if (room != null && player.state() == PlaybackController.State.PLAYING) { signal("rejoined"); stage++; } }
-            case 15 -> { if (peerSays("transfer") && room.owner().equals(game.player.getUUID()) && room.canControl(game.player.getUUID())) { signal("owner"); stage++; } }
-            case 16 -> {
+            case 23 -> {
+                if (room == null || player.state() != PlaybackController.State.PLAYING) return null;
+                check(!rooms.canRequest() && !room.canControl(game.player.getUUID()), "Revoked permission restored after party rejoin");
+                signal("rejoined"); stage++;
+            }
+            case 24 -> { if (peerSays("transfer") && room.owner().equals(game.player.getUUID()) && room.canControl(game.player.getUUID())) { signal("owner"); stage++; } }
+            case 25 -> {
                 if (!peerSays("disband") || room != null || rooms.update().team().state() != TeamStatus.State.NO_PARTY) return null;
                 stopped(player); signal("disbanded"); stage++;
             }
-            case 17 -> {
+            case 26 -> {
                 if (!peerSays("group") || rooms.update().invitations().isEmpty()) return null;
                 rooms.join(rooms.update().invitations().getFirst()); stage++;
             }
-            case 18 -> { if (room != null) { check(!room.isTeamRoom(), "Ordinary group unavailable"); signal("group"); stage++; } }
-            case 19 -> { if (peerSays("done")) return "PASS: explicit GUI join / late join / DJ seek and UI resume / forged control denied / DJ revoked / leave restores personal queue / rejoin / transfer / disband / group invitation"; }
+            case 27 -> { if (room != null) { check(!room.isTeamRoom(), "Ordinary group unavailable"); signal("group"); stage++; } }
+            case 28 -> { if (peerSays("done")) return "PASS: explicit GUI join and leave / late join / DJ seek and UI resume / restored DJ can change playback mode / restored requester can add songs / revoked permissions denied after FTB rejoin / leave restores personal queue / transfer / disband / group invitation"; }
         }
         return null;
     }

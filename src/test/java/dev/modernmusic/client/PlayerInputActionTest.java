@@ -48,11 +48,19 @@ class PlayerInputActionTest {
         assertEquals(PLAYLIST, resolve(input, true));
     }
 
+    @ParameterizedTest @ValueSource(strings = {"https://music.163.com/album?id=123", "http://music.163.com/#/album?id=123",
+            "分享专辑：https://y.music.163.com/m/album?id=123&userid=1。", "HTTPS://MUSIC.163.COM/album/?id=%31%32%33"})
+    void albumLinksOverrideBothTabs(String input) {
+        assertEquals(ALBUM, resolve(input, false));
+        assertEquals(ALBUM, resolve(input, true));
+    }
+
     @ParameterizedTest @NullAndEmptySource @ValueSource(strings = {" ", "0", "9223372036854775808", "99999999999999999999",
             "https://music.163.com/song?id=0", "https://music.163.com/playlist?id=abc",
             "https://music.163.com/song?id=1&id=2", "https://music.163.com/song?id=1 https://music.163.com/playlist?id=2",
             "https://music.163.com.evil.example/song?id=123", "https://music.163.com:443/playlist?id=123",
-            "https://music.163.com/song?id=%zz", "https://163cn.tv/example", "https://music.163.com/album?id=123",
+            "https://music.163.com/song?id=%zz", "https://163cn.tv/example", "https://music.163.com/album?id=0",
+            "https://music.163.com/album?id=1&id=2", "https://music.163.com.evil.example/album?id=123",
             "ftp://music.163.com/song?id=123", "file:///song?id=123"})
     void rejectsInvalidReferencesInsteadOfSearching(String input) {
         assertThrows(SongReferenceParser.InputException.class, () -> resolve(input, false));

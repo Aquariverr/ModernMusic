@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 
 /** Chooses the player's Enter action without making any provider requests. */
 public enum PlayerInputAction {
-    SEARCH, SONG, PLAYLIST;
+    SEARCH, SONG, PLAYLIST, ALBUM;
 
     private static final Pattern DIGITS = Pattern.compile("[0-9]+");
     private static final Pattern LINK = Pattern.compile("[a-z][a-z0-9+.-]*://", Pattern.CASE_INSENSITIVE);
@@ -44,13 +44,14 @@ public enum PlayerInputAction {
         if (input == null || input.isBlank()) throw new SongReferenceParser.InputException("empty");
         if (input.length() > SongReferenceParser.MAX_INPUT_LENGTH) throw new SongReferenceParser.InputException("too_long");
         String text = input.strip();
-        // Bare IDs need the selected type; URLs carry their own song/playlist type.
+        // Bare IDs need the selected type; URLs identify their own song, playlist or album type.
         if (DIGITS.matcher(text).matches()) {
             if (playlistSelected) SongReferenceParser.parsePlaylist(text);
             else SongReferenceParser.parse(text);
             return playlistSelected ? PLAYLIST : SONG;
         }
         if (!LINK.matcher(text).find()) return SEARCH;
+        if (SongReferenceParser.isAlbumLink(text)) return ALBUM;
         try {
             if (playlistSelected) SongReferenceParser.parsePlaylist(text);
             else SongReferenceParser.parse(text);

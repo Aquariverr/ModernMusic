@@ -116,5 +116,6 @@ public final class SharedPlaybackSource implements MusicProvider {
     }
     @Override public CompletableFuture<Lyrics> getLyrics(SongId song) { return personal.getLyrics(song); }
     @Override public CompletableFuture<Playlist> getPlaylist(SongId song) { return personal.getPlaylist(song); }
+    @Override public CompletableFuture<Playlist> getAlbum(SongId song) { return personal.getAlbum(song); }
     @Override public void close() { disconnect(); personal.close(); }
 }

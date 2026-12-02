@@ -85,7 +85,7 @@ class RoomPermissionsTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
-    void grantsCannotChangeOwnerAndOnlyTeamRejoinResetsRequestPermission(boolean team) {
+    void grantsCannotChangeOwnerAndRequestPermissionSurvivesRejoin(boolean team) {
         var f = new Fixture(team);
         f.denied("target", () -> f.command(f.owner, REQUESTER, 1, f.owner));
         f.denied("target", () -> f.command(f.owner, REQUESTER, 1, f.stranger));
@@ -93,11 +93,10 @@ class RoomPermissionsTest {
         f.role(REQUESTER, 1);
         var old = f.room();
         f.command(f.member, LEAVE, 0, null);
+        assertFalse(f.room().canRequest(f.member));
         f.denied("member", () -> f.append(new RoomImportRequest(UUID.randomUUID(), old.id(), old.epoch(), List.of("42"), 1)));
-        if (!team) f.command(f.owner, INVITE, 0, f.member);
         f.command(f.member, team ? JOIN_TEAM : JOIN, 0, null);
-        f.permissions(!team, false);
-        if (team) f.denied("request_permission", () -> f.command(f.member, ADD, 42, null));
-        else f.command(f.member, ADD, 42, null);
+        f.permissions(true, false);
+        f.command(f.member, ADD, 42, null);
     }
 }

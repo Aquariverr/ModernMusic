@@ -1,6 +1,7 @@
 package dev.modernmusic.client.ui;
 
 import dev.modernmusic.client.*;
+import dev.modernmusic.compat.CompassHud;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -16,7 +17,9 @@ public final class MusicHud {
     private MusicHud() {}
     public static void render(GuiGraphics g, PlaybackController player, HudSettings settings, int width, int height, boolean preview) {
         var game = Minecraft.getInstance();
-        if (!preview && (!settings.enabled() || game.options.hideGui || game.level == null || game.screen != null || player == null || player.track() == null)) return;
+        if (!preview && (!settings.enabled() || game.options.hideGui || game.level == null || game.screen != null
+                || game.getDebugOverlay().showDebugScreen() || player == null || player.track() == null
+                || CompassHud.isTracking(game.player))) return;
         settings.ensureLayout(width, height);
         follow(player == null || player.track() == null ? null : player.track().artwork());
         for (var part : HudSettings.Part.values()) {

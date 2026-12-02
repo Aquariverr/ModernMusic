@@ -169,6 +169,30 @@ public final class NeteaseMusicProvider implements MusicProvider {
         });
     }
 
+    @Override public CompletableFuture<Playlist> getAlbum(SongId id) {
+        return AsyncTasks.submit(executor, () -> {
+            var root = request("/api/v1/album/" + id, credentials.get(), 4 * MAX_JSON);
+            try {
+                var album = root.getAsJsonObject("album");
+                var songs = root.getAsJsonArray("songs");
+                if (album == null || !id.toString().equals(album.get("id").getAsString()) || songs == null)
+                    throw new MusicException(MusicError.INVALID_RESPONSE);
+                var ids = new ArrayList<SongId>();
+                var tracks = new ArrayList<Track>();
+                for (var entry : songs) {
+                    if (ids.size() == PlaybackQueue.MAX_TRACKS) break;
+                    var song = entry.getAsJsonObject();
+                    ids.add(new SongId(song.get("id").getAsLong()));
+                    try { tracks.add(readTrack(song)); }
+                    catch (RuntimeException ignored) { /* Resolve missing track metadata when it is needed. */ }
+                }
+                int total = album.has("size") ? Math.max(songs.size(), album.get("size").getAsInt()) : songs.size();
+                return new Playlist(DisplayText.clean(album.get("name").getAsString()), ids, tracks, total);
+            } catch (MusicException error) { throw error; }
+            catch (RuntimeException error) { throw new MusicException(MusicError.INVALID_RESPONSE); }
+        });
+    }
+
     @Override
     public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) {
         return AsyncTasks.submit(executor, () -> {

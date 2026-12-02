@@ -248,7 +248,7 @@ public final class PlayerScreen extends MusicScreen {
             var action = PlayerInputAction.resolve(input.getValue(), playlistInput, player.platform());
             if (action == PlayerInputAction.SEARCH) { search(); return; }
             boolean playlist = action == PlayerInputAction.PLAYLIST;
-            if (playlistInput != playlist) { playlistInput = playlist; rebuildWidgets(); }
+            if (action != PlayerInputAction.ALBUM && playlistInput != playlist) { playlistInput = playlist; rebuildWidgets(); }
             refresh();
             if (importButton.active) add();
         } catch (SongReferenceParser.InputException exception) { inputError = exception.translationKey(); }
@@ -256,13 +256,17 @@ public final class PlayerScreen extends MusicScreen {
 
     private void add() {
         try {
-            if ((playlistInput ? player.importPersonalPlaylist(input.getValue()) : player.addPersonal(input.getValue()))) {
+            String reference = input.getValue();
+            boolean album = player.platform() == MusicPlatform.NETEASE && SongReferenceParser.isAlbumLink(reference);
+            boolean submitted = album ? player.importPersonalAlbum(reference)
+                    : playlistInput ? player.importPersonalPlaylist(reference) : player.addPersonal(reference);
+            if (submitted) {
                 // Clearing a submitted value is not a new edit: a fast import may already have a result to display.
                 clearingSubmittedInput = true;
                 try { input.setValue(""); } finally { clearingSubmittedInput = false; }
                 inputError = null;
             }
-            else inputError = playlistInput ? player.importMessage() : player.message();
+            else inputError = album || playlistInput ? player.importMessage() : player.message();
         } catch (SongReferenceParser.InputException exception) { inputError = exception.translationKey(); }
         refresh();
     }

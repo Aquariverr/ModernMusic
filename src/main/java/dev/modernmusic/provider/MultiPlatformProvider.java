@@ -43,6 +43,7 @@ public final class MultiPlatformProvider implements MusicProvider {
     @Override public CompletableFuture<PlaybackResource> refreshPlayback(SongId id) { return provider(id.platform()).refreshPlayback(id); }
     @Override public CompletableFuture<Lyrics> getLyrics(SongId id) { return provider(id.platform()).getLyrics(id); }
     @Override public CompletableFuture<Playlist> getPlaylist(SongId id) { return provider(id.platform()).getPlaylist(id); }
+    @Override public CompletableFuture<Playlist> getAlbum(SongId id) { return provider(id.platform()).getAlbum(id); }
     @Override public CompletableFuture<SongSearchResult> searchSongs(String query, int offset, int limit) { return provider(selected).searchSongs(query, offset, limit); }
     @Override public void close() { providers.values().forEach(MusicProvider::close); }
 }

@@ -1,6 +1,7 @@
 package dev.modernmusic.server;
 
 import dev.modernmusic.domain.*;
+import dev.modernmusic.room.RoomSnapshot;
 import dev.modernmusic.room.RoomService.TeamQueue;
 import java.nio.file.*;
 import java.util.*;
@@ -11,10 +12,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class TeamQueueStoreTest {
     @TempDir Path directory;
     TeamQueue queue(UUID id, long song) { return new TeamQueue(id, List.of(new SongId(song)), 0, PlaybackMode.REPEAT_ALL); }
-    @Test void coalescesEditsFlushesOnShutdownAndRestoresAllTeams() throws Exception {
+    @Test void coalescesEditsFlushesOnShutdownAndRestoresAllTeamsAndGrants() throws Exception {
         var file = directory.resolve("data/modernmusic-team-queues.json");
         UUID first = UUID.randomUUID(), second = UUID.randomUUID();
-        var expected = List.of(queue(first, 99), queue(second, 100));
+        var grants = List.of(new RoomSnapshot.Member(UUID.randomUUID(), "DJ", true),
+                new RoomSnapshot.Member(UUID.randomUUID(), "Requester", false, true));
+        var expected = List.of(new TeamQueue(first, List.of(new SongId(99)), 0, PlaybackMode.REPEAT_ALL, grants), queue(second, 100));
         try (var store = new TeamQueueStore(file)) {
             assertTrue(store.load().isEmpty());
             for (int i = 1; i < 99; i++) store.save(List.of(queue(first, i)));
@@ -23,6 +26,15 @@ class TeamQueueStoreTest {
         try (var store = new TeamQueueStore(file)) { assertEquals(expected, store.load()); assertFalse(store.failed()); }
         String saved = Files.readString(file);
         assertFalse(saved.contains("PLAYING")); assertFalse(saved.contains("cookie")); assertFalse(saved.contains("owner"));
+    }
+    @Test void readsPreviousTeamQueuesWithoutGrants() throws Exception {
+        var file = directory.resolve("queues.json"); UUID team = UUID.randomUUID();
+        Files.writeString(file, """
+                {"version":1,"teams":[{"team":"%s","selected":0,"mode":"REPEAT_ALL","songs":["42"]}]}
+                """.formatted(team));
+        try (var store = new TeamQueueStore(file)) {
+            assertEquals(List.of(queue(team, 42)), store.load()); assertFalse(store.failed());
+        }
     }
     @Test void corruptOriginalIsBackedUpBeforeFirstReplacement() throws Exception {
         var file = directory.resolve("modernmusic-team-queues.json");

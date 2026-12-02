@@ -404,6 +404,12 @@ public final class PlaybackController implements AutoCloseable {
 
     public boolean importPlaylist(String input) { return importPlaylist(input, false); }
     public boolean importPersonalPlaylist(String input) { return importPlaylist(input, true); }
+    public boolean importAlbum(String input) { return importAlbum(input, false); }
+    public boolean importPersonalAlbum(String input) { return importAlbum(input, true); }
+    private boolean importAlbum(String input, boolean personal) {
+        if (platform() != MusicPlatform.NETEASE) { importMessage = "modernmusic.error.unsupported_format"; return false; }
+        return importBatch(SongReferenceParser.parseAlbum(input), personal, true);
+    }
     private boolean importPlaylist(String input, boolean personal) {
         if (platform() == MusicPlatform.LOCAL) { importMessage = "modernmusic.error.unsupported_format"; return false; }
         SongId id = switch (platform()) {
@@ -412,13 +418,16 @@ public final class PlaybackController implements AutoCloseable {
             case KUGOU -> KugouReferenceParser.playlist(input);
             case LOCAL -> throw new IllegalStateException("Local audio has no playlists");
         };
+        return importBatch(id, personal, false);
+    }
+    private boolean importBatch(SongId id, boolean personal, boolean album) {
         if (closed || !queuesReady || pendingImport != null || pendingSelection != null) return false;
         var target = personal ? personalQueue() : queue;
         if (target.entries().size() >= PlaybackQueue.MAX_TRACKS) { importMessage = "modernmusic.status.queue_full"; return false; }
         long token = ++importGeneration;
         var importRoom = personal ? null : shared;
-        importMessage = "modernmusic.playlist.loading";
-        var request = provider.getPlaylist(id); pendingImport = request;
+        importMessage = album ? "modernmusic.album.loading" : "modernmusic.playlist.loading";
+        var request = album ? provider.getAlbum(id) : provider.getPlaylist(id); pendingImport = request;
         request.whenComplete((list, error) -> mainThread.execute(() -> {
             if (closed || token != importGeneration) return;
             pendingImport = null;
@@ -445,12 +454,13 @@ public final class PlaybackController implements AutoCloseable {
                 }));
                 return;
             }
-            if (importRoom != null) { importMessage = "modernmusic.playlist.empty"; return; }
+            String empty = album ? "modernmusic.album.empty" : "modernmusic.playlist.empty";
+            if (importRoom != null) { importMessage = empty; return; }
             var appended = target.append(list.ids()); importedCount = appended.added(); importSkipped = appended.skipped();
             for (Track value : list.tracks()) if (target.contains(value.id())) tracks.put(value.id(), value);
             localMetadataNeeded.addAll(list.ids().stream().filter(target::contains).toList());
             saveQueues();
-            importMessage = list.ids().isEmpty() ? "modernmusic.playlist.empty" : playlistResultMessage();
+            importMessage = list.ids().isEmpty() ? empty : playlistResultMessage();
             if (importedCount > 0 && !shared() && target == queue && queue.index() < 0) play(0);
         }));
         return true;

@@ -31,6 +31,15 @@ class SongReferenceParserTest {
             "https://163cn.tv/example", "https://music.163.com/song?id=1#bad"})
     void rejectsUnsafeOrAmbiguousInput(String input) { assertThrows(SongReferenceParser.InputException.class, () -> SongReferenceParser.parse(input)); }
 
+    @Test void albumUsesAnExplicitAlbumLinkAndKeepsOtherReferenceTypesDistinct() {
+        String album = "分享专辑：https://y.music.163.com/m/album?id=32311。";
+        assertEquals(new SongId(32311), SongReferenceParser.parseAlbum(album));
+        assertFalse(SongReferenceParser.isAlbumLink("32311"));
+        assertFalse(SongReferenceParser.isAlbumLink("https://music.163.com/playlist?id=32311"));
+        assertFalse(SongReferenceParser.isAlbumLink(album + " https://music.163.com/song?id=1"));
+        assertThrows(SongReferenceParser.InputException.class, () -> SongReferenceParser.parsePlaylist(album));
+    }
+
     @Test void lengthAndPrecisionLimits() {
         assertThrows(SongReferenceParser.InputException.class, () -> SongReferenceParser.parse(null));
         assertThrows(SongReferenceParser.InputException.class, () -> SongReferenceParser.parse("1".repeat(2049)));

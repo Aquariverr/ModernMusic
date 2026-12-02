@@ -24,6 +24,33 @@ class NeteaseLibraryTest {
             assertEquals(1, list.tracks().size()); assertEquals("https", list.tracks().getFirst().artwork().getScheme());
         }
     }
+    @Test void albumUsesVersionedEndpointAndPreservesOrderedIdsWithPartialMetadata() {
+        try (var provider = new NeteaseMusicProvider((uri, max) -> {
+            assertEquals(URI.create("https://music.163.com/api/v1/album/32311"), uri);
+            return """
+                    {"code":200,"album":{"id":32311,"name":"测试专辑","size":3},"songs":[
+                      {"id":43,"name":"First","dt":1000,"ar":[{"name":"Artist"}]},{"id":42}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+        }, Clock.systemUTC())) {
+            var album = provider.getAlbum(new SongId(32311)).join();
+            assertEquals("测试专辑", album.name());
+            assertEquals(List.of(new SongId(43), new SongId(42)), album.ids());
+            assertEquals(List.of(new SongId(43)), album.tracks().stream().map(Track::id).toList());
+            assertEquals(3, album.total());
+        }
+    }
+
+    @Test void albumKeepsTheDeclaredSizeWhenLimitedToTheQueueCapacity() {
+        int count = PlaybackQueue.MAX_TRACKS + 2;
+        var songs = java.util.stream.IntStream.rangeClosed(1, count)
+                .mapToObj(id -> "{\"id\":" + id + "}").collect(java.util.stream.Collectors.joining(","));
+        try (var provider = fixture("{\"code\":200,\"album\":{\"id\":42,\"name\":\"Album\"},\"songs\":[" + songs + "]}")) {
+            var album = provider.getAlbum(new SongId(42)).join();
+            assertEquals(count, album.total());
+            assertEquals(PlaybackQueue.MAX_TRACKS, album.ids().size());
+            assertEquals(new SongId(PlaybackQueue.MAX_TRACKS), album.ids().getLast());
+        }
+    }
     @Test void parsesLyricsAndAbsentLyrics() {
         try (var provider = fixture("{\"code\":200,\"lrc\":{\"lyric\":\"[00:01]Hello\"},\"tlyric\":{\"lyric\":\"[00:01]你好\"}}")) {
             assertEquals("你好", provider.getLyrics(new SongId(42)).join().at(1000).translation());

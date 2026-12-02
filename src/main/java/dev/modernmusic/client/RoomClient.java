@@ -1,5 +1,7 @@
 package dev.modernmusic.client;
 
+import dev.modernmusic.domain.MusicPlatform;
+import dev.modernmusic.domain.SongReferenceParser;
 import dev.modernmusic.network.RoomNetwork;
 import dev.modernmusic.room.*;
 import java.util.*;
@@ -80,8 +82,9 @@ public final class RoomClient {
         if (!canRequest()) { message = "modernmusic.room.error.request_permission"; return false; }
         if (player.importing() || !pendingImports.isEmpty()) { message = "modernmusic.error.rate_limited"; return false; }
         message = "";
-        if (!playlist && player.platform() == dev.modernmusic.domain.MusicPlatform.NETEASE) {
-            var song = dev.modernmusic.domain.SongReferenceParser.parse(input);
+        if (player.platform() == MusicPlatform.NETEASE && SongReferenceParser.isAlbumLink(input)) return player.importAlbum(input);
+        if (!playlist && player.platform() == MusicPlatform.NETEASE) {
+            var song = SongReferenceParser.parse(input);
             if (update.room().songs().contains(song.toString())) { message = "modernmusic.room.error.duplicate"; return false; }
             if (update.room().songs().size() >= dev.modernmusic.domain.PlaybackQueue.MAX_TRACKS) {
                 message = "modernmusic.status.queue_full"; return false;

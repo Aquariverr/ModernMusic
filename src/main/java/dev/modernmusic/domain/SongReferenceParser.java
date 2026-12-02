@@ -11,19 +11,35 @@ public final class SongReferenceParser {
     public static final int MAX_INPUT_LENGTH = 2048;
     private static final Pattern DECIMAL = Pattern.compile("[0-9]{1,19}");
     private static final Set<String> HOSTS = Set.of("music.163.com", "y.music.163.com");
-    private static final Set<String> PATHS = Set.of("/song", "/song/", "/m/song", "/m/song/");
+    private enum Kind {
+        SONG("/song", "unsupported"), PLAYLIST("/playlist", "playlist_unsupported"), ALBUM("/album", "unsupported");
+
+        private final Set<String> paths;
+        private final String unsupported;
+        Kind(String path, String unsupported) {
+            paths = Set.of(path, path + "/", "/m" + path, "/m" + path + "/");
+            this.unsupported = unsupported;
+        }
+    }
 
     private SongReferenceParser() {}
 
     public static SongId parse(String input) {
-        return parse(input, false);
+        return parse(input, Kind.SONG);
     }
 
-    public static SongId parsePlaylist(String input) { return parse(input, true); }
+    public static SongId parsePlaylist(String input) { return parse(input, Kind.PLAYLIST); }
+    public static SongId parseAlbum(String input) { return parse(input, Kind.ALBUM); }
 
-    private static SongId parse(String input, boolean playlist) {
+    public static boolean isAlbumLink(String input) {
+        if (input == null || !input.contains("/album")) return false;
+        try { parseAlbum(input); return true; }
+        catch (InputException invalid) { return false; }
+    }
+
+    private static SongId parse(String input, Kind kind) {
         String text = ReferenceInput.normalize(input);
-        if (DECIMAL.matcher(text).matches()) return parseId(text);
+        if (kind != Kind.ALBUM && DECIMAL.matcher(text).matches()) return parseId(text);
         String candidate = ReferenceInput.singleUrl(text, "unsupported");
         try {
             URI uri = URI.create(candidate);
@@ -43,8 +59,7 @@ public final class SongReferenceParser {
                 path = route.getRawPath();
                 query = route.getRawQuery();
             }
-            boolean allowed = playlist ? Set.of("/playlist", "/playlist/", "/m/playlist", "/m/playlist/").contains(path) : PATHS.contains(path);
-            if (!allowed || query == null) throw new InputException(playlist ? "playlist_unsupported" : "unsupported");
+            if (path == null || !kind.paths.contains(path) || query == null) throw new InputException(kind.unsupported);
             String id = null;
             for (String pair : query.split("&", -1)) {
                 String[] parts = pair.split("=", 2);

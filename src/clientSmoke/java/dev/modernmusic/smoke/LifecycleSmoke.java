@@ -17,14 +17,17 @@ import net.minecraft.client.*;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.*;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.resources.ResourceLocation;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.common.NeoForge;
 
 /** Deterministic lifecycle smoke test with generated silent audio and no account or network access. */
 @Mod(value = "modernmusic_smoke", dist = Dist.CLIENT)
 public final class LifecycleSmoke {
+    private static final ResourceLocation MUSIC_HUD = ResourceLocation.fromNamespaceAndPath(ModernMusic.MOD_ID, "music_hud");
     private PlaybackController player;
     private int step, cycle, worlds, frames;
     private long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
@@ -36,8 +39,16 @@ public final class LifecycleSmoke {
     private int loggedStep = -1;
     private long stepDeadline;
     private Thread audioThread;
+    private final boolean soloLyricsSmoke = Boolean.getBoolean("modernmusic.soloLyricsSmoke");
+    private SoloLyricsScenario soloLyrics;
     public LifecycleSmoke() {
         if (Boolean.getBoolean("modernmusic.lifecycleSmoke")) NeoForge.EVENT_BUS.addListener(this::tick);
+        if (soloLyricsSmoke) NeoForge.EVENT_BUS.addListener(this::renderLyricsHud);
+    }
+    private void renderLyricsHud(RenderGuiLayerEvent.Pre event) {
+        if (soloLyrics == null || !MUSIC_HUD.equals(event.getName())) return;
+        event.setCanceled(true);
+        soloLyrics.render(event.getGuiGraphics(), player);
     }
     private void tick(ClientTickEvent.Post event) {
         if (step < 0) return;
@@ -73,10 +84,16 @@ public final class LifecycleSmoke {
                 if (frames-- > 0) return;
                 if (!initialized) installFixture(game);
                 if (!player.queuesReady()) return;
-                bindKeys(game);
+                if (soloLyricsSmoke) soloLyrics = new SoloLyricsScenario(game.gameDirectory.toPath());
+                else bindKeys(game);
                 game.setScreen(null); player.clear(); player.add("42"); step = 2; return;
             }
             if (player.state() == PlaybackController.State.ERROR) throw new IllegalStateException(player.message());
+            if (soloLyrics != null) {
+                String result = soloLyrics.tick(game, player);
+                if (result != null) finish(game, result);
+                return;
+            }
             switch (step) {
                 case 2 -> {
                     if (player.audio().positionMs() < 40) return;
@@ -184,11 +201,12 @@ public final class LifecycleSmoke {
         player = (PlaybackController) field(RoomClient.class, "player").get(RoomClient.instance());
         var provider = field(PlaybackController.class, "provider"); ((MusicProvider) provider.get(player)).close();
         var transport = field(PlaybackController.class, "transport"); ((BoundedHttpTransport) transport.get(player)).close();
-        byte[] mp3 = silentMp3();
+        byte[] mp3 = silentMp3(soloLyricsSmoke ? 320 : 40);
         provider.set(player, new MusicProvider() {
-            public CompletableFuture<Track> getTrack(SongId id) { return CompletableFuture.completedFuture(new Track(id, "生命周期测试", List.of("静音测试"), 1044)); }
+            public CompletableFuture<Track> getTrack(SongId id) { return CompletableFuture.completedFuture(new Track(id,
+                    soloLyricsSmoke ? "Solo lyric timing fixture" : "生命周期测试", List.of("静音测试"), soloLyricsSmoke ? 15_000 : 1044)); }
             public CompletableFuture<PlaybackResource> resolvePlayback(SongId id) { return CompletableFuture.completedFuture(new PlaybackResource(id, URI.create("https://m801.music.126.net/fixture.mp3"), Instant.now().plusSeconds(60))); }
-            public CompletableFuture<Lyrics> getLyrics(SongId id) { return CompletableFuture.completedFuture(Lyrics.EMPTY); }
+            public CompletableFuture<Lyrics> getLyrics(SongId id) { return CompletableFuture.completedFuture(soloLyricsSmoke ? SoloLyricsScenario.LYRICS : Lyrics.EMPTY); }
             public void close() {}
         });
         transport.set(player, (HttpTransport) (uri, max) -> mp3); player.volume(0);
@@ -205,9 +223,9 @@ public final class LifecycleSmoke {
         }
         check(keys.size() == 5, "Hotkeys missing"); KeyMapping.resetMapping(); game.options.save();
     }
-    private static byte[] silentMp3() {
+    private static byte[] silentMp3(int frames) {
         var out = new java.io.ByteArrayOutputStream();
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < frames; i++) {
             byte[] frame = new byte[417]; frame[0] = (byte) 0xff; frame[1] = (byte) 0xfb; frame[2] = (byte) 0x90; out.writeBytes(frame);
         }
         return out.toByteArray();
